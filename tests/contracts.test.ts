@@ -1,0 +1,11 @@
+import 'fake-indexeddb/auto';
+import {describe,it,expect,beforeAll,afterAll} from 'vitest';
+import mongoose from 'mongoose';
+import {DemoApi} from '../apps/web/src/demo';
+import {LiveRepository,initialize,transact} from '../apps/api/src/store';
+import {empty,type Command} from '../packages/shared/src/index';
+const base=()=>{const s=empty();s.users=[{id:'Admin',name:'Admin',mobile:'0000000001',role:'Admin',active:true},{id:'Sales',name:'Sales',mobile:'0000000002',role:'Sales',active:true}];return s};
+const uri=process.env.MONGODB_TEST_URI;
+for(const kind of ['demo','live'] as const)describe.skipIf(kind==='live'&&!uri)(`${kind} adapter contract`,()=>{const demo=new DemoApi('contract-'+crypto.randomUUID()),live=new LiveRepository();beforeAll(async()=>{if(kind==='live'){await mongoose.connect(uri!);await initialize();await transact(s=>Object.assign(s,base()))}else{await demo.table.put({...base(),id:1});demo.userId='Admin'}});afterAll(async()=>{if(kind==='live')await mongoose.disconnect();else await demo.db.delete()});const execute=(c:Command)=>kind==='demo'?demo.execute(c):live.execute('Admin',c);const read=()=>kind==='demo'?demo.read():live.read('Admin');
+ it('atomically deduplicates orders and payments, enforces status, and records reversals',async()=>{const f=await execute({action:'farmer.create',data:{name:'Contract farmer',mobile:'0000000090',village:'Test'}});const command={action:'order.create' as const,key:'contract-order',data:{farmerId:f,kg:100,date:'2027-01-01'}};const [a,b]=await Promise.all([execute(command),execute(command)]);expect(a).toBe(b);await execute({action:'order.approve',id:a,data:{}});await expect(execute({action:'order.approve',id:a,data:{}})).rejects.toThrow();const payment={action:'payment.create' as const,id:a,key:'contract-payment',data:{amount:120000,mode:'Cash'}};const [p,q]=await Promise.all([execute(payment),execute(payment)]);expect(p).toBe(q);expect((await read()).orders[0].received).toBe(120000);await expect(execute({...payment,key:'overpay'})).rejects.toThrow();await execute({action:'order.pickup',id:a,data:{loadedKg:90}});await execute({action:'payment.reverse',id:p,data:{reason:'Correction'}});const s=await read();expect(s.orders[0].received).toBe(0);expect(s.orders[0].invoice?.revisedAt).toBeTruthy();expect(s.payments).toHaveLength(2)});
+});
