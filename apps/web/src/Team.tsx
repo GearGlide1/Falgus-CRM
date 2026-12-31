@@ -1,8 +1,17 @@
 import { useState, type FormEvent } from 'react';
-import { UserPlus, KeyRound, Share2, Copy, Check, ShieldOff, ShieldCheck } from 'lucide-react';
-import type { State, Command, Role } from '../../../packages/shared/src/index';
+import {
+  UserPlus,
+  KeyRound,
+  Share2,
+  Copy,
+  Check,
+  ShieldOff,
+  ShieldCheck,
+} from 'lucide-react';
+import type { State, Command, Role, User } from '../../../packages/shared/src/index';
 import { demo } from './api';
 import { t } from './i18n';
+import { Avatar, Banner, Card, ConfirmSheet, PageHeader, Sheet } from './components/ui';
 
 export default function Team({
   s,
@@ -14,39 +23,47 @@ export default function Team({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [resetTarget, setResetTarget] = useState<User | null>(null);
+  const [toggleTarget, setToggleTarget] = useState<User | null>(null);
   const [credentials, setCredentials] = useState<{ mobile: string; password: string } | null>(null);
 
   const activeAdmins = s.users.filter((x) => x.active && x.role === 'Admin').length;
 
-  async function handleToggle(id: string) {
-    if (!confirm(t('Change this login’s access?'))) return;
+  async function confirmToggle() {
+    if (!toggleTarget) return;
+    setBusy(true);
     setError('');
     try {
-      await run({ action: 'user.toggle', id, data: {} });
+      await run({ action: 'user.toggle', id: toggleTarget.id, data: {} });
+      setToggleTarget(null);
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setBusy(false);
     }
   }
 
-  async function handleReset(e: FormEvent<HTMLFormElement>, id: string, mobile: string) {
+  async function handleReset(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const form = e.currentTarget;
-    const password = String(new FormData(form).get('password') || '');
-    if (!confirm(t('Reset this password and end active sessions?'))) return;
+    if (!resetTarget) return;
+    const password = String(new FormData(e.currentTarget).get('password') || '');
+    setBusy(true);
     setError('');
     try {
-      await run({ action: 'user.reset', id, data: { password } });
-      setCredentials({ mobile, password });
-      form.reset();
+      await run({ action: 'user.reset', id: resetTarget.id, data: { password } });
+      setCredentials({ mobile: resetTarget.mobile, password });
+      setResetTarget(null);
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      setBusy(false);
     }
   }
 
   async function handleCreate(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const form = e.currentTarget;
-    const fd = new FormData(form);
+    const fd = new FormData(e.currentTarget);
     const data = {
       name: String(fd.get('name') || ''),
       mobile: String(fd.get('mobile') || ''),
@@ -58,7 +75,7 @@ export default function Team({
     try {
       await run({ action: 'user.create', data });
       setCredentials({ mobile: data.mobile, password: data.password });
-      form.reset();
+      setCreateOpen(false);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -87,82 +104,136 @@ export default function Team({
 
   return (
     <>
-      <h1>{t('Team logins')}</h1>
-      <section className="card">
+      <PageHeader
+        title={t('Team logins')}
+        action={
+          <button type="button" className="primary" onClick={() => setCreateOpen(true)}>
+            <UserPlus size={16} />
+            {t('Create login')}
+          </button>
+        }
+      />
+
+      {error && (
+        <Banner tone="error" onDismiss={() => setError('')}>
+          {error}
+        </Banner>
+      )}
+
+      <Card flush>
         {s.users.map((u) => {
           const isLastAdmin = u.active && u.role === 'Admin' && activeAdmins === 1;
           return (
-            <div className="payment" key={u.id}>
-              <strong>{u.name}</strong>
-              <small>
-                {t(u.role)} · {u.mobile} · {u.active ? t('Active') : t('Disabled')}
-              </small>
-              <div className="toolbar">
-                <button disabled={isLastAdmin} onClick={() => handleToggle(u.id)}>
-                  {u.active ? <ShieldOff size={16} /> : <ShieldCheck size={16} />}
+            <div className="list-row" key={u.id} style={{ flexWrap: 'wrap' }}>
+              <Avatar name={u.name} size="sm" />
+              <div className="list-row-main">
+                <span className="list-row-title">{u.name}</span>
+                <span className="list-row-sub">
+                  {t(u.role)} · {u.mobile}
+                </span>
+              </div>
+              <span className={`chip ${u.active ? 'chip-picked-up' : 'chip-cancelled'}`}>
+                {u.active ? t('Active') : t('Disabled')}
+              </span>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn-sm"
+                  disabled={isLastAdmin}
+                  onClick={() => setToggleTarget(u)}
+                >
+                  {u.active ? <ShieldOff size={15} /> : <ShieldCheck size={15} />}
                   {u.active ? t('Disable') : t('Enable')}
                 </button>
-                <details>
-                  <summary>
-                    <KeyRound size={16} /> {t('Reset password')}
-                  </summary>
-                  <form onSubmit={(e) => handleReset(e, u.id, u.mobile)}>
-                    <label>
-                      {t('New password')}
-                      <input name="password" type="password" minLength={10} required />
-                    </label>
-                    <button className="primary">{t('Confirm reset')}</button>
-                  </form>
-                </details>
+                <button
+                  type="button"
+                  className="btn-sm"
+                  onClick={() => setResetTarget(u)}
+                >
+                  <KeyRound size={15} />
+                  {t('Reset password')}
+                </button>
               </div>
             </div>
           );
         })}
-      </section>
+      </Card>
 
-      <section className="card">
-        <h2>{t('Create login')}</h2>
-        <form onSubmit={handleCreate}>
-          <label>
-            {t('Name')}
-            <input name="name" type="text" required />
-          </label>
-          <label>
-            {t('Mobile')}
-            <input name="mobile" type="tel" required />
-          </label>
-          <label>
-            {t('Password')}
-            <input name="password" type="password" minLength={10} required />
-          </label>
-          <label>
-            {t('Role')}
-            <select name="role" defaultValue="Sales">
+      <Sheet
+        open={createOpen}
+        title={t('Create login')}
+        onClose={() => setCreateOpen(false)}
+      >
+        <form onSubmit={handleCreate} className="form-stack">
+          <div className="field">
+            <label htmlFor="team-name">{t('Name')}</label>
+            <input id="team-name" name="name" type="text" required />
+          </div>
+          <div className="field">
+            <label htmlFor="team-mobile">{t('Mobile')}</label>
+            <input id="team-mobile" name="mobile" type="tel" inputMode="numeric" required />
+          </div>
+          <div className="field">
+            <label htmlFor="team-password">{t('Password')}</label>
+            <input id="team-password" name="password" type="password" minLength={10} required />
+          </div>
+          <div className="field">
+            <label htmlFor="team-role">{t('Role')}</label>
+            <select id="team-role" name="role" defaultValue="Sales">
               <option value="Sales">{t('Sales')}</option>
               <option value="Ops">{t('Ops')}</option>
               <option value="Admin">{t('Admin')}</option>
             </select>
-          </label>
-          <button className="primary" disabled={busy}>
-            <UserPlus size={18} />
+          </div>
+          <button type="submit" className="primary" disabled={busy}>
             {busy ? t('Saving…') : t('Create login')}
           </button>
         </form>
-        {error && (
-          <p role="alert" className="error">
-            {error}
-          </p>
-        )}
-      </section>
+      </Sheet>
 
-      {credentials && (
-        <section className="card">
-          <h2>{t('Login credentials')}</h2>
-          <p>{credentials.mobile}</p>
-          <p>{credentials.password}</p>
-          {demo && <p>{t('Demo only: team passwords are simulated. Use the one-tap role logins.')}</p>}
-          <div className="toolbar">
-            <button onClick={handleShare}>
+      <Sheet
+        open={Boolean(resetTarget)}
+        title={t('Reset password')}
+        onClose={() => setResetTarget(null)}
+      >
+        {resetTarget && (
+          <form onSubmit={handleReset} className="form-stack">
+            <p>
+              <strong>{resetTarget.name}</strong> · {resetTarget.mobile}
+            </p>
+            <p>{t('Reset this password and end active sessions?')}</p>
+            <div className="field">
+              <label htmlFor="reset-pw">{t('New password')}</label>
+              <input id="reset-pw" name="password" type="password" minLength={10} required />
+            </div>
+            <button type="submit" className="primary" disabled={busy}>
+              {busy ? t('Saving…') : t('Confirm reset')}
+            </button>
+          </form>
+        )}
+      </Sheet>
+
+      <ConfirmSheet
+        open={Boolean(toggleTarget)}
+        title={toggleTarget?.active ? t('Disable') : t('Enable')}
+        description={t('Change this login’s access?')}
+        confirmLabel={toggleTarget?.active ? t('Disable') : t('Enable')}
+        danger={Boolean(toggleTarget?.active)}
+        busy={busy}
+        onConfirm={confirmToggle}
+        onClose={() => setToggleTarget(null)}
+      />
+
+      <Sheet
+        open={Boolean(credentials)}
+        title={t('Login credentials')}
+        onClose={() => setCredentials(null)}
+        footer={
+          <>
+            <button type="button" onClick={() => setCredentials(null)}>
+              {t('Dismiss')}
+            </button>
+            <button type="button" className="primary" onClick={handleShare}>
               {typeof navigator !== 'undefined' && typeof navigator.share === 'function' ? (
                 <Share2 size={16} />
               ) : copied ? (
@@ -172,10 +243,29 @@ export default function Team({
               )}
               {copied ? t('Copied') : t('Share credentials')}
             </button>
-            <button onClick={() => setCredentials(null)}>{t('Dismiss')}</button>
+          </>
+        }
+      >
+        {credentials && (
+          <div className="form-stack">
+            <div className="kv-grid">
+              <div className="kv-item">
+                <span className="kv-label">{t('Mobile')}</span>
+                <span className="kv-val tabular">{credentials.mobile}</span>
+              </div>
+              <div className="kv-item">
+                <span className="kv-label">{t('Password')}</span>
+                <span className="kv-val">{credentials.password}</span>
+              </div>
+            </div>
+            {demo && (
+              <Banner tone="warn">
+                {t('Demo only: team passwords are simulated. Use the one-tap role logins.')}
+              </Banner>
+            )}
           </div>
-        </section>
-      )}
+        )}
+      </Sheet>
     </>
   );
 }

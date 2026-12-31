@@ -1,0 +1,344 @@
+import { useState, type FormEvent } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Plus, Search, Phone, MessageSquare, Pencil, ChevronRight } from 'lucide-react';
+import {
+  due,
+  money,
+  type Command,
+  type Farmer,
+  type State,
+  type User,
+} from '../../../../packages/shared/src/index';
+import { t } from '../i18n';
+import { useUnsavedGuard } from '../hooks/useUnsavedGuard';
+import { DataTable, type Column } from '../components/DataTable';
+import { Avatar, Banner, Card, PageHeader, Sheet, StatusChip } from '../components/ui';
+
+export function FarmersListPage({ s, user }: { s: State; user: User }) {
+  const nav = useNavigate();
+  const [search, setSearch] = useState('');
+
+  const list = s.farmers.filter((f) =>
+    `${f.name} ${f.mobile} ${f.village} ${f.district}`
+      .toLowerCase()
+      .includes(search.toLowerCase()),
+  );
+
+  const columns: Column<Farmer>[] = [
+    {
+      key: 'name',
+      header: t('Farmer'),
+      render: (f) => (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <Avatar name={f.name} size="sm" />
+          <strong style={{ overflowWrap: 'anywhere' }}>{f.name}</strong>
+        </div>
+      ),
+    },
+    { key: 'village', header: t('Village'), render: (f) => f.village },
+    { key: 'district', header: t('District'), render: (f) => f.district || '—' },
+    {
+      key: 'mobile',
+      header: t('Mobile'),
+      render: (f) => <span className="tabular">{f.mobile}</span>,
+    },
+    {
+      key: 'orders',
+      header: t('Orders'),
+      render: (f) => (
+        <span className="tabular">
+          {s.orders.filter((o) => o.farmerId === f.id).length}
+        </span>
+      ),
+    },
+  ];
+
+  return (
+    <>
+      <PageHeader
+        title={t('Farmers')}
+        action={
+          user.role !== 'Ops' ? (
+            <Link to="/add-farmer" className="btn primary">
+              <Plus size={16} />
+              {t('Add farmer')}
+            </Link>
+          ) : undefined
+        }
+      />
+
+      <div className="filter-bar">
+        <div className="search-box">
+          <Search size={16} strokeWidth={1.75} aria-hidden="true" />
+          <input
+            aria-label={t('Search farmers')}
+            placeholder={t('Search farmers')}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+      </div>
+
+      <Card flush>
+        <DataTable
+          rows={list}
+          columns={columns}
+          resetKey={search}
+          onRowClick={(f) => nav(`/farmer/${f.id}`)}
+          emptyTitle={t('No farmers yet.')}
+          mobileRow={(f) => (
+            <Link className="list-row" key={f.id} to={`/farmer/${f.id}`}>
+              <Avatar name={f.name} size="sm" />
+              <div className="list-row-main">
+                <span className="list-row-title">{f.name}</span>
+                <span className="list-row-sub">
+                  {f.village} · {f.mobile}
+                </span>
+              </div>
+              <ChevronRight size={16} color="var(--text-muted)" />
+            </Link>
+          )}
+        />
+      </Card>
+    </>
+  );
+}
+
+export function FarmerDetailPage({
+  f,
+  s,
+  run,
+}: {
+  f: Farmer;
+  s: State;
+  run: (c: Command) => Promise<string | undefined>;
+}) {
+  const [editOpen, setEditOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const orders = s.orders.filter((o) => o.farmerId === f.id);
+  const totalKg = orders.reduce((n, o) => n + o.kg, 0);
+  const totalPaid = orders.reduce((n, o) => n + o.received, 0);
+  const totalDue = orders
+    .filter((o) => o.status !== 'Rejected' && o.status !== 'Cancelled')
+    .reduce((n, o) => n + due(o), 0);
+
+  async function handleEdit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const d = Object.fromEntries(new FormData(e.currentTarget));
+    setBusy(true);
+    setError('');
+    try {
+      await run({ action: 'farmer.edit', id: f.id, data: d });
+      setEditOpen(false);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <PageHeader
+        title={f.name}
+        backTo="/farmers"
+        action={
+          <button type="button" onClick={() => setEditOpen(true)}>
+            <Pencil size={15} />
+            {t('Edit farmer')}
+          </button>
+        }
+      />
+
+      {error && (
+        <Banner tone="error" onDismiss={() => setError('')}>
+          {error}
+        </Banner>
+      )}
+
+      <div className="detail-grid">
+        <div className="detail-col">
+          <Card>
+            <div className="form-stack">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+                <Avatar name={f.name} size="lg" />
+                <div>
+                  <strong style={{ fontSize: 16 }}>{f.village}</strong>
+                  {f.district && <small style={{ display: 'block' }}>{f.district}</small>}
+                </div>
+              </div>
+              <div className="kv-grid">
+                <div className="kv-item">
+                  <span className="kv-label">{t('Mobile')}</span>
+                  <span className="kv-val tabular">{f.mobile}</span>
+                </div>
+                <div className="kv-item">
+                  <span className="kv-label">{t('Ordered kg')}</span>
+                  <span className="kv-val tabular">{totalKg.toLocaleString('en-IN')} kg</span>
+                </div>
+                <div className="kv-item">
+                  <span className="kv-label">{t('Total paid')}</span>
+                  <span className="kv-val tabular">{money(totalPaid)}</span>
+                </div>
+                <div className="kv-item">
+                  <span className="kv-label">{t('Balance due')}</span>
+                  <span className="kv-val tabular">{money(totalDue)}</span>
+                </div>
+                {f.address && (
+                  <div className="kv-item" style={{ gridColumn: '1 / -1' }}>
+                    <span className="kv-label">{t('Address')}</span>
+                    <span className="kv-val">{f.address}</span>
+                  </div>
+                )}
+              </div>
+              <div className="action-row">
+                <a className="btn" href={`tel:${f.mobile}`}>
+                  <Phone size={16} />
+                  {t('Call farmer')}
+                </a>
+                <a className="btn" target="_blank" rel="noreferrer" href={`https://wa.me/91${f.mobile}`}>
+                  <MessageSquare size={16} />
+                  {t('WhatsApp')}
+                </a>
+              </div>
+            </div>
+          </Card>
+        </div>
+
+        <div className="detail-col">
+          <Card flush>
+            <div className="card-head" style={{ padding: '20px 20px 0' }}>
+              <h2>{t('Order history')}</h2>
+            </div>
+            {orders.length ? (
+              orders.map((o) => (
+                <Link className="list-row" key={o.id} to={`/order/${o.id}`}>
+                  <div className="list-row-main">
+                    <span className="list-row-title tabular">
+                      {o.number} · {o.kg.toLocaleString('en-IN')} kg
+                    </span>
+                    <span className="list-row-sub">{o.date}</span>
+                  </div>
+                  <div className="list-row-end">
+                    <StatusChip order={o} />
+                  </div>
+                </Link>
+              ))
+            ) : (
+              <p style={{ padding: 20 }}>{t('No orders here yet.')}</p>
+            )}
+          </Card>
+        </div>
+      </div>
+
+      <Sheet open={editOpen} title={t('Edit farmer')} onClose={() => setEditOpen(false)}>
+        <form onSubmit={handleEdit} className="form-stack">
+          <div className="field">
+            <label htmlFor="ef-name">{t('Farmer name')}</label>
+            <input id="ef-name" name="name" defaultValue={f.name} required />
+          </div>
+          <div className="field">
+            <label htmlFor="ef-mobile">{t('Mobile number')}</label>
+            <input
+              id="ef-mobile"
+              name="mobile"
+              type="tel"
+              inputMode="numeric"
+              defaultValue={f.mobile}
+              required
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="ef-village">{t('Village')}</label>
+            <input id="ef-village" name="village" defaultValue={f.village} required />
+          </div>
+          <div className="field">
+            <label htmlFor="ef-district">{t('District')}</label>
+            <input id="ef-district" name="district" defaultValue={f.district} />
+          </div>
+          <div className="field">
+            <label htmlFor="ef-address">{t('Address')}</label>
+            <input id="ef-address" name="address" defaultValue={f.address} />
+          </div>
+          <button type="submit" className="primary" disabled={busy}>
+            {busy ? t('Saving…') : t('Save')}
+          </button>
+        </form>
+      </Sheet>
+    </>
+  );
+}
+
+export function AddFarmerPage({
+  run,
+}: {
+  run: (c: Command, destination?: string) => Promise<string | undefined>;
+}) {
+  const [dirty, setDirty] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useUnsavedGuard(dirty);
+
+  async function handleSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(e.currentTarget));
+    setBusy(true);
+    setError('');
+    try {
+      await run({ action: 'farmer.create', data }, '/farmer/:id');
+      setDirty(false);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <PageHeader title={t('Add farmer')} backTo="/farmers" />
+      {error && (
+        <Banner tone="error" onDismiss={() => setError('')}>
+          {error}
+        </Banner>
+      )}
+      <form onChange={() => setDirty(true)} onSubmit={handleSubmit} className="form-stack">
+        <Card>
+          <div className="form-grid">
+            <div className="field">
+              <label htmlFor="af-name">{t('Farmer name')}</label>
+              <input id="af-name" name="name" required />
+            </div>
+            <div className="field">
+              <label htmlFor="af-mobile">{t('Mobile number')}</label>
+              <input id="af-mobile" name="mobile" type="tel" inputMode="numeric" required />
+            </div>
+            <div className="field">
+              <label htmlFor="af-village">{t('Village')}</label>
+              <input id="af-village" name="village" required />
+            </div>
+            <div className="field">
+              <label htmlFor="af-district">{t('District')}</label>
+              <input id="af-district" name="district" />
+            </div>
+            <div className="field" style={{ gridColumn: '1 / -1' }}>
+              <label htmlFor="af-address">{t('Address')}</label>
+              <input id="af-address" name="address" />
+            </div>
+          </div>
+        </Card>
+        <div className="sticky-footer">
+          <Link to="/farmers" className="btn">
+            {t('Cancel')}
+          </Link>
+          <button type="submit" className="primary" disabled={busy}>
+            {busy ? t('Saving…') : t('Save farmer')}
+          </button>
+        </div>
+      </form>
+    </>
+  );
+}

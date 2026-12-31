@@ -274,11 +274,15 @@ All screen names below have code, but existence is not completion.
 
 ## 11. Phase status summary
 
-- [x] Project scaffold and domain foundation implemented; existing checks passed before regression.
-- [x] Core demo order-to-invoice workflow implemented and previously browser-tested.
-- [x] Shared demo/live repository contract run completed successfully.
-- [ ] Administration is partial; Team build error and behavior checks remain.
-- [ ] Full live HTTP/invoice/email/media integration remains unverified.
-- [ ] Mobile app-like redesign under new rules is pending.
-- [ ] PWA removal is pending.
-- [ ] Final documentation, current builds, comprehensive verification and checkpoint commits are pending.
+- [x] Project scaffold and domain foundation implemented; unit/acceptance/demo checks pass.
+- [x] `Team.tsx` syntax fixed and formatted; clean baseline checkpoint committed (`987e8ce`).
+- [x] PWA plugin, manifest, SW generation, and install copy removed; legacy SW/cache cleanup added.
+- [x] Unified Light Style 1 + Dark Slate design tokens, Nunito Sans + Noto Sans Devanagari, zero gradients, single card style, and shared UI primitives implemented.
+- [x] Monolithic `App.tsx` refactored into `Shell`, `DataTable`, `ui.tsx`, `AuthPages`, `OrderDetail`, `FarmerPages`, `AdminPages`, plus updated `NewOrder`, `PaymentLog`, `Reports`, and `Team`.
+- [x] Realistic fictional Indian grower demo data and expanded Hindi `i18n.ts` dictionary added.
+- [x] Live API photo upload authorization moved before storage write with orphan cleanup; activity log redacts passwords, photos, and data-URI logos.
+- [x] Live bundle isolation verified (zero `DemoApi`/seed references in `dist/`) and zero PWA artifacts generated.
+- [x] Shared demo/live MongoDB replica set contract tests pass (`node tests/run-live.mjs`).
+- [x] Playwright E2E and visual layout tests pass at 360px, 1024px, 1440px, and Dark mode (`5 passed`).
+- [x] Root `README.md` written with demo/live/hosting/verification instructions.
+- [ ] Physical Android/iPhone camera & keyboard QA, SMTP/S3/Docker Compose live verification, and deployment remain external/future steps.

@@ -50,5 +50,17 @@ export function apply(s:State,userId:string,c:Command):string {
  case 'invoice.resend':{ops();const o=order();check(o.invoice,'Invoice not issued');mail(o);break}
  default:throw Error('Unknown action');
  }
- s.activity.push({by:u.id,at:now,action:c.action,record:id,before,after:c.action.startsWith('user.')?{id}:structuredClone(d)});return id;
+function redactAudit(value:unknown):unknown {
+ if(!value||typeof value!=='object')return value;
+ if(Array.isArray(value))return value.map(redactAudit);
+ const out:Record<string,unknown>={};
+ for(const [k,v] of Object.entries(value as Record<string,unknown>)){
+  if(k==='password'||k==='passwordHash'){continue}
+  if(k==='photo'&&typeof v==='string'&&v){out[k]='[photo]';continue}
+  if(k==='logo'&&typeof v==='string'&&v.startsWith('data:')){out[k]='[logo]';continue}
+  out[k]=redactAudit(v);
+ }
+ return out;
+}
+ s.activity.push({by:u.id,at:now,action:c.action,record:id,before:redactAudit(before),after:c.action.startsWith('user.')?{id}:redactAudit(d)});return id;
 }
