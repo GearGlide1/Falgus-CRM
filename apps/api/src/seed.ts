@@ -1,0 +1,1 @@
+import 'dotenv/config';import mongoose from 'mongoose';import {initialize} from './store.js';await mongoose.connect(process.env.MONGODB_URI||'mongodb://127.0.0.1:27017/falgus?replicaSet=rs0');await initialize();await mongoose.disconnect();console.info('Live workspace initialized with default settings; no demo records imported.');

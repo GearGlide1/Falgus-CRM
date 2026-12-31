@@ -1,0 +1,41 @@
+{
+  "name": "web",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "lint": "oxlint",
+    "preview": "vite preview",
+    "typecheck": "tsc -b",
+    "build:demo": "tsc -b && vite build --mode demo",
+    "build:live": "tsc -b && vite build --mode live"
+  },
+  "dependencies": {
+    "@fontsource/noto-sans-devanagari": "^6.0.1",
+    "@fontsource/nunito-sans": "^6.0.2",
+    "@tanstack/react-query": "^5.109.0",
+    "@zxing/browser": "^0.2.1",
+    "browser-image-compression": "^2.0.2",
+    "dexie": "^4.4.7",
+    "i18next": "^27.2.17",
+    "lucide-react": "^1.98.0",
+    "qrcode.react": "^4.2.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-i18next": "^18.0.5",
+    "react-router-dom": "^7.18.8",
+    "sonner": "^2.0.8"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "oxlint": "^1.98.0",
+    "typescript": "~7.1.2",
+    "vite": "^8.4.5",
+    "vite-plugin-pwa": "^2.0.0"
+  }
+}
