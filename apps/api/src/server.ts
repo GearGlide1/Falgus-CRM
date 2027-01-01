@@ -199,6 +199,7 @@ app.use((req, res, next) => {
       'Access-Control-Allow-Headers',
       'Content-Type, Authorization',
     );
+    res.set('Access-Control-Expose-Headers', 'X-Auth-Token');
     res.set(
       'Access-Control-Allow-Methods',
       'GET, POST, PUT, PATCH, DELETE, OPTIONS',
@@ -272,6 +273,7 @@ app.post(
 
     const token = signAuthToken(u);
     setAuthCookie(res, token);
+    res.set('X-Auth-Token', token);
     res.json(safeUser(u));
   },
 );

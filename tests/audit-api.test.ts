@@ -99,12 +99,20 @@ describe('live HTTP audit contracts',()=>{
   const res=await fetch(base+'/api/gate/'+token);expect(res.status).toBe(200);
   const body=await res.json();expect(body.verdict).toBe('Clear to load');expect(Object.keys(body).sort()).toEqual(['date','kg','name','vehicle','verdict']);
  });
- it('seeds default Admin Anurag (8527290989) with auto bcrypt password',async()=>{
-  const res=await fetch(base+'/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({role:'Admin',mobile:'8527290989',password:'8527290989@falgus'})});
+ it('seeds default Admin Anurag (8527290989) with auto bcrypt password and supports Bearer token auth without cookies',async()=>{
+  const res=await fetch(base+'/api/auth/login',{method:'POST',headers:{origin:base,'content-type':'application/json'},body:JSON.stringify({role:'Admin',mobile:'8527290989',password:'8527290989@falgus'})});
   expect(res.status).toBe(200);
+  expect(res.headers.get('access-control-expose-headers')).toContain('X-Auth-Token');
+  const bearer=res.headers.get('x-auth-token');
+  expect(bearer).toBeTruthy();
   const user=await res.json();
   expect(user).toMatchObject({name:'Anurag',mobile:'8527290989',role:'Admin',active:true});
   expect(user.passwordHash).toBeUndefined();
+
+  const stateRes=await fetch(base+'/api/state',{headers:{origin:base,authorization:`Bearer ${bearer}`}});
+  expect(stateRes.status).toBe(200);
+  const stateBody=await stateRes.json();
+  expect(Array.isArray(stateBody.users)).toBe(true);
  });
  it('rate limits repeated public token checks with a readable JSON error',async()=>{
   let last:Response|undefined;for(let i=0;i<11;i++)last=await fetch(base+'/api/gate/UNKNOWN');
