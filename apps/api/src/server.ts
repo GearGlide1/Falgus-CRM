@@ -32,11 +32,31 @@ interface TokenPayload {
 const uri = process.env.MONGODB_URI || '';
 const jwtSecret = process.env.JWT_SECRET || '';
 const sessionSecret = process.env.SESSION_SECRET || jwtSecret;
+
+const PRODUCTION_FRONTEND_ORIGIN = 'https://falguscrm.vercel.app';
+const LOCAL_FRONTEND_ORIGINS = [
+  'http://127.0.0.1:5173',
+  'http://localhost:5173',
+];
+
+function normalizeOrigin(value: string): string | null {
+  try {
+    return new URL(value.trim()).origin;
+  } catch {
+    return null;
+  }
+}
+
 const allowedOrigins = new Set(
-  (process.env.APP_ORIGIN || '')
-    .split(',')
-    .map((origin) => origin.trim())
-    .filter(Boolean),
+  [
+    ...(process.env.NODE_ENV === 'production' ? [PRODUCTION_FRONTEND_ORIGIN] : []),
+    ...(process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
+      ? LOCAL_FRONTEND_ORIGINS
+      : []),
+    ...(process.env.APP_ORIGIN || '').split(','),
+  ]
+    .map(normalizeOrigin)
+    .filter((origin): origin is string => Boolean(origin)),
 );
 
 check(uri, 'Set MONGODB_URI in .env');
@@ -166,25 +186,42 @@ const repo = new LiveRepository();
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
-app.use(helmet());
-app.use(express.json({ limit: '5mb' }));
 
 // Allow the separately hosted Vercel frontend to send authenticated requests.
 app.use((req, res, next) => {
-  const origin = req.get('origin');
+  const origin = normalizeOrigin(req.get('origin') || '');
+  res.set('Vary', 'Origin');
+
   if (origin && allowedOrigins.has(origin)) {
     res.set('Access-Control-Allow-Origin', origin);
     res.set('Access-Control-Allow-Credentials', 'true');
-    res.set('Vary', 'Origin');
+    res.set(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization',
+    );
+    res.set(
+      'Access-Control-Allow-Methods',
+      'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    );
   }
-  res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-  res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+
   if (req.method === 'OPTIONS') {
-    res.status(origin && allowedOrigins.has(origin) ? 204 : 403).end();
+    if (!origin) {
+      res.status(204).end();
+      return;
+    }
+    if (!allowedOrigins.has(origin)) {
+      res.status(403).json({ error: 'Origin not allowed' });
+      return;
+    }
+    res.status(204).end();
     return;
   }
   next();
 });
+
+app.use(helmet());
+app.use(express.json({ limit: '5mb' }));
 
 app.get('/api/health', (_req, res) => {
   res.status(mongoose.connection.readyState === 1 ? 200 : 503).json({

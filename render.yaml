@@ -15,7 +15,7 @@ services:
       - key: JWT_EXPIRES_IN
         value: 1d
       - key: APP_ORIGIN
-        sync: false
+        value: https://falguscrm.vercel.app
       - key: DEFAULT_ADMIN_MOBILE
         sync: false
       - key: DEFAULT_ADMIN_NAME

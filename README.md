@@ -98,7 +98,7 @@ Because an Atlas password may contain URI-special characters, URL-encode it. Rot
 4. Set the secret environment variables in the `falgus-api` service:
    - `MONGODB_URI`: complete Atlas SRV URI
    - `JWT_SECRET`: a newly generated random string, at least 32 characters
-   - `APP_ORIGIN`: the exact Vercel URL, for example `https://falgus-crm.vercel.app`
+   - `APP_ORIGIN`: the exact Vercel URL, `https://falguscrm.vercel.app`
    - `DEFAULT_ADMIN_MOBILE`
    - `DEFAULT_ADMIN_NAME`
 5. Deploy. Render will run `npm install`, `npm start`, and check `/api/health`.
@@ -120,7 +120,7 @@ Render exposes the service on `0.0.0.0`, so no `PORT` environment variable is no
 2. Import the same GitHub repository.
 3. Leave the root directory at the repository root.
 4. Set:
-   - `VITE_API_URL=https://falgus-api.onrender.com`
+   - `VITE_API_URL=https://falgus-crm.onrender.com`
 5. Deploy. `vercel.json` supplies the build command and SPA route fallback.
 
 For a manual Vercel setup:
@@ -130,7 +130,7 @@ For a manual Vercel setup:
 - Output directory: `apps/web/dist`
 - Install command: `npm install`
 
-After the Vercel domain is known, update Render's `APP_ORIGIN` to that exact HTTPS origin and redeploy the API.
+After the Vercel domain is known, set Render's `APP_ORIGIN` to that exact HTTPS origin and redeploy the API.
 
 If you use a custom Vercel domain, set `APP_ORIGIN=https://crm.yourdomain.com`. To allow temporary preview domains, use a comma-separated list, for example:
 

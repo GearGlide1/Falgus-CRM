@@ -50,6 +50,43 @@ beforeAll(async()=>{
 afterAll(async()=>{child?.kill();await mongoose.disconnect();await mongo?.stop();},30000);
 
 describe('live HTTP audit contracts',()=>{
+ it('returns a credentialed CORS preflight for the approved frontend origin',async()=>{
+   const res=await fetch(base+'/api/auth/login',{
+     method:'OPTIONS',
+     headers:{
+       origin:base,
+       'access-control-request-method':'POST',
+       'access-control-request-headers':'content-type,authorization',
+     },
+   });
+   expect(res.status).toBe(204);
+   expect(res.headers.get('access-control-allow-origin')).toBe(base);
+   expect(res.headers.get('access-control-allow-credentials')).toBe('true');
+   expect(res.headers.get('access-control-allow-methods')).toContain('POST');
+   expect(res.headers.get('access-control-allow-headers')).toContain('Authorization');
+ });
+ it('rejects CORS preflight from an unapproved origin',async()=>{
+   const res=await fetch(base+'/api/auth/login',{
+     method:'OPTIONS',
+     headers:{
+       origin:'https://unapproved.example',
+       'access-control-request-method':'POST',
+       'access-control-request-headers':'content-type',
+     },
+   });
+   expect(res.status).toBe(403);
+   expect(res.headers.get('access-control-allow-origin')).toBeNull();
+ });
+ it('includes CORS headers on approved authenticated error responses',async()=>{
+   const res=await fetch(base+'/api/command',{
+     method:'POST',
+     headers:{origin:base,'content-type':'application/json'},
+     body:JSON.stringify({action:'order.approve',id:orderId,data:{}}),
+   });
+   expect(res.status).toBe(401);
+   expect(res.headers.get('access-control-allow-origin')).toBe(base);
+   expect(res.headers.get('access-control-allow-credentials')).toBe('true');
+ });
  const actions:Command['action'][]=['order.edit','order.approve','order.reject','order.pickup','order.token.rotate','order.token.revoke','payment.create','payment.edit','payment.reverse','price.set','settings.save','user.create','user.toggle','user.reset'];
  it.each(actions)('Sales receives HTTP 403 for %s',async action=>{
    const res=await fetch(base+'/api/command',{method:'POST',headers:{'content-type':'application/json',cookie},body:JSON.stringify({action,id:orderId,data:{}})});
