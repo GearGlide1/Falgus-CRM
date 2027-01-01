@@ -2,7 +2,7 @@ services:
   - type: web
     name: falgus-api
     runtime: node
-    buildCommand: npm install
+    buildCommand: npm install && npx playwright install --with-deps chromium
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
@@ -13,7 +13,7 @@ services:
       - key: JWT_SECRET
         generateValue: true
       - key: JWT_EXPIRES_IN
-        value: 1d
+        value: 12h
       - key: APP_ORIGIN
         value: https://falguscrm.vercel.app
       - key: DEFAULT_ADMIN_MOBILE

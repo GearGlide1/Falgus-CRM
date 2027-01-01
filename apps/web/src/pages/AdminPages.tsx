@@ -245,9 +245,10 @@ export function SettingsPage({
     e.preventDefault();
     const raw = Object.fromEntries(new FormData(e.currentTarget));
     const data: Record<string, unknown> = { ...raw, logo };
-    for (const k of ['price', 'gst', 'minKg', 'maxKg', 'pickupTolerancePct']) {
+    for (const k of ['gst', 'minKg', 'maxKg', 'pickupTolerancePct']) {
       data[k] = Number(raw[k]);
     }
+    data.price = Math.round(Number(raw.price) * 100);
     setBusy(true);
     setError('');
     try {
@@ -314,7 +315,7 @@ export function SettingsPage({
             <div className="form-grid">
               <div className="field">
                 <label htmlFor="st-price">{t('price')}</label>
-                <input id="st-price" name="price" type="number" min="0" defaultValue={st.price} required />
+                <input id="st-price" name="price" type="number" min="0" step="0.01" inputMode="decimal" defaultValue={st.price / 100} required />
               </div>
               <div className="field">
                 <label htmlFor="st-gst">{t('gst')}</label>

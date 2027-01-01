@@ -36,7 +36,7 @@ beforeAll(async()=>{
   const port=await new Promise<number>((resolve,reject)=>{const server=createServer();server.on('error',reject);server.listen(0,'127.0.0.1',()=>{const port=(server.address() as {port:number}).port;server.close(()=>resolve(port))})});
   base=`http://127.0.0.1:${port}`;
   const secret=crypto.randomUUID()+crypto.randomUUID();
-  child=spawn(process.execPath,['--import','tsx','apps/api/src/server.ts'],{windowsHide:true,stdio:'pipe',env:{...process.env,MONGODB_URI:uri,PORT:String(port),JWT_SECRET:secret,JWT_EXPIRES_IN:'1d',SESSION_SECRET:secret,APP_ORIGIN:base,NODE_ENV:'test'}});
+  child=spawn(process.execPath,['--import','tsx','apps/api/src/server.ts'],{windowsHide:true,stdio:'pipe',env:{...process.env,MONGODB_URI:uri,PORT:String(port),JWT_SECRET:secret,JWT_EXPIRES_IN:'12h',SESSION_SECRET:secret,APP_ORIGIN:`${base},https://falguscrm.vercel.app`,NODE_ENV:'test'}});
   let output='';child.stdout?.on('data',d=>output+=d);child.stderr?.on('data',d=>output+=d);
   for(let n=0;n<100;n++){
     try{const response=await fetch(base+'/api/auth/me');if(response.ok)break}catch{}
@@ -118,5 +118,50 @@ describe('live HTTP audit contracts',()=>{
  it('rate limits repeated public token checks with a readable JSON error',async()=>{
   let last:Response|undefined;for(let i=0;i<11;i++)last=await fetch(base+'/api/gate/UNKNOWN');
   expect(last!.status).toBe(429);expect((await last!.json()).error).toContain('Too many token checks');
+ });
+ it('returns a readable message when login role is omitted',async()=>{
+  const res=await fetch(base+'/api/auth/login',{method:'POST',headers:{origin:base,'content-type':'application/json'},body:JSON.stringify({mobile:'8527290989',password:'8527290989@falgus'})});
+  expect(res.status).toBe(400);
+  expect((await res.json()).error).toBe('Choose who you are signing in as');
+ });
+ it('sets SameSite=None; Secure cookies on cross-site login requests regardless of NODE_ENV',async()=>{
+  const res=await fetch(base+'/api/auth/login',{method:'POST',headers:{origin:'https://falguscrm.vercel.app','content-type':'application/json','cf-connecting-ip':'203.0.113.10'},body:JSON.stringify({role:'Admin',mobile:'8527290989',password:'8527290989@falgus'})});
+  expect(res.status).toBe(200);
+  const sc=res.headers.get('set-cookie')||'';
+  expect(sc).toContain('SameSite=None');
+  expect(sc).toContain('Secure');
+ });
+ it('invalidates the JWT on logout so replay returns 401',async()=>{
+  const loginRes=await fetch(base+'/api/auth/login',{method:'POST',headers:{origin:base,'content-type':'application/json','cf-connecting-ip':'203.0.113.11'},body:JSON.stringify({role:'Admin',mobile:'8527290989',password:'8527290989@falgus'})});
+  expect(loginRes.status).toBe(200);
+  const bearer=loginRes.headers.get('x-auth-token')!;
+  const before=await fetch(base+'/api/state',{headers:{authorization:`Bearer ${bearer}`}});
+  expect(before.status).toBe(200);
+
+  const logoutRes=await fetch(base+'/api/auth/logout',{method:'POST',headers:{origin:base,authorization:`Bearer ${bearer}`}});
+  expect(logoutRes.status).toBe(200);
+
+  const after=await fetch(base+'/api/state',{headers:{authorization:`Bearer ${bearer}`}});
+  expect(after.status).toBe(401);
+  const meAfter=await fetch(base+'/api/auth/me',{headers:{authorization:`Bearer ${bearer}`}});
+  expect(await meAfter.json()).toBeNull();
+ });
+ it('locks out a mobile after 10 wrong logins and allows login after window expires',async()=>{
+  const lockMobile='9999900002';
+  for(let i=0;i<10;i++){
+   const res=await fetch(base+'/api/auth/login',{method:'POST',headers:{origin:base,'content-type':'application/json','cf-connecting-ip':`198.51.100.${i+1}`},body:JSON.stringify({role:'Ops',mobile:lockMobile,password:'wrong'})});
+   expect(res.status).toBe(400);
+  }
+  const locked=await fetch(base+'/api/auth/login',{method:'POST',headers:{origin:base,'content-type':'application/json','cf-connecting-ip':'198.51.100.99'},body:JSON.stringify({role:'Ops',mobile:lockMobile,password:'wrong'})});
+  expect(locked.status).toBe(429);
+  expect((await locked.json()).error).toContain('Try again in 15 minutes');
+
+  // Simulate lock expiry and confirm correct login succeeds and clears lock
+  await transact(s=>{
+   const u=s.users.find(x=>x.mobile===lockMobile)!;
+   u.lockedUntil=new Date(Date.now()-1000).toISOString();
+  });
+  const ok=await fetch(base+'/api/auth/login',{method:'POST',headers:{origin:base,'content-type':'application/json','cf-connecting-ip':'198.51.100.100'},body:JSON.stringify({role:'Ops',mobile:lockMobile,password:autoPassword(lockMobile)})});
+  expect(ok.status).toBe(200);
  });
 });

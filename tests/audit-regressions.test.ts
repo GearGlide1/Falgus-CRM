@@ -64,6 +64,27 @@ describe('audit: order lifecycle and money',()=>{
  it('validation errors are readable strings without raw Zod JSON',()=>{
   const {s}=fixture();try{apply(s,'Sales',{action:'farmer.create',data:{name:'Name',mobile:'abc123',village:'Village'}})}catch(e){const message=humanizeError(e);expect(message).toContain('Enter a 10-digit mobile number');expect(message).not.toContain('invalid_format');expect(message).not.toContain('regex');}
  });
+ it('pickup with unpaid balance and no reason returns a clear message',()=>{
+  const {s,id}=fixture();approve(s,id);
+  try{apply(s,'Ops',{action:'order.pickup',id,data:{loadedKg:400}});throw Error('expected failure')}catch(e){const message=humanizeError(e);expect(message).toContain('Enter a reason why the balance is still unpaid');expect(message).not.toContain('expected string');}
+ });
+ it('blocks editing an approved order below money already received',()=>{
+  const {s,id}=fixture();approve(s,id);
+  apply(s,'Ops',{action:'payment.create',id,key:'paid-part',data:{amount:240000,mode:'Cash'}});
+  expect(()=>apply(s,'Ops',{action:'order.edit',id,data:{kg:100,date:s.orders[0].date,remarks:''}})).toThrow('Cannot reduce order below money already received');
+ });
+ it('generates monotonic order and invoice numbers even after array shrinkage',()=>{
+  const {s,id,o}=fixture();approve(s,id);
+  apply(s,'Ops',{action:'order.pickup',id,data:{loadedKg:400,reason:'Credit'}});
+  const firstOrderNum=o.number;const firstInvNum=o.invoice!.number;
+  s.orders.pop();
+  const secondId=apply(s,'Sales',{action:'order.create',key:'order-2',data:{farmerId:s.farmers[0].id,kg:100,date:o.date,remarks:''}});
+  const second=s.orders.find(x=>x.id===secondId)!;
+  expect(second.number).not.toBe(firstOrderNum);
+  approve(s,secondId);
+  apply(s,'Ops',{action:'order.pickup',id:secondId,data:{loadedKg:100,reason:'Credit'}});
+  expect(second.invoice!.number).not.toBe(firstInvNum);
+ });
 });
 
 describe('audit: authorization and gate',()=>{

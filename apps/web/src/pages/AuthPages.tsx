@@ -103,6 +103,10 @@ export function GateCheckView({
   }
 
   async function startCamera() {
+    if (!window.isSecureContext) {
+      setError(t('Camera needs a secure HTTPS connection. Type the gate token instead.'));
+      return;
+    }
     const run = ++cameraRun.current;
     setError('');
     setResult(null);
@@ -234,6 +238,9 @@ export function GateCheckView({
             <div className="gate-camera-off">
               <CameraOff size={28} strokeWidth={1.75} />
               <span>{t('Camera off')}</span>
+              <small style={{ textAlign: 'center', maxWidth: 150, lineHeight: 1.3 }}>
+                {t('Use Scan QR or type the token above.')}
+              </small>
             </div>
           )}
         </div>

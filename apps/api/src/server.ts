@@ -2,12 +2,16 @@ import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
 import mongoose from 'mongoose';
 import helmet from 'helmet';
-import { rateLimit } from 'express-rate-limit';
+import {
+  ipKeyGenerator,
+  rateLimit,
+  type ClientRateLimitInfo,
+  type Store,
+} from 'express-rate-limit';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import {
-  actor,
   autoPassword,
   check,
   apply,
@@ -15,13 +19,87 @@ import {
   type Command,
   type User,
 } from '../../../packages/shared/src/index.js';
-import { initialize, state, transact, LiveRepository } from './store.js';
+import { initialize, RateLimitModel, state, transact, LiveRepository } from './store.js';
 import { pdf, verifyLink } from './invoices.js';
 
 const BCRYPT_ROUNDS = 12;
 const TOKEN_COOKIE = 'falgus_token';
-const JWT_EXPIRES_IN = (process.env.JWT_EXPIRES_IN || '1d') as jwt.SignOptions['expiresIn'];
-const COOKIE_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 1 day
+const JWT_EXPIRES_IN = (process.env.JWT_EXPIRES_IN || '12h') as jwt.SignOptions['expiresIn'];
+const COOKIE_MAX_AGE_MS = 12 * 60 * 60 * 1000; // 12 hours
+const ACCOUNT_LOCK_LIMIT = 10;
+const ACCOUNT_LOCK_MS = 15 * 60 * 1000;
+const DUMMY_BCRYPT_HASH = bcrypt.hashSync('dummy-timing-guard', BCRYPT_ROUNDS);
+
+class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+class MongoRateLimitStore implements Store {
+  windowMs: number;
+  prefix: string;
+  constructor(prefix: string, windowMs: number) {
+    this.prefix = prefix;
+    this.windowMs = windowMs;
+  }
+  async increment(key: string): Promise<ClientRateLimitInfo> {
+    const id = `${this.prefix}:${key}`;
+    const now = Date.now();
+    const doc = await RateLimitModel.findById(id).lean() as { totalHits: number; resetTime: Date } | null;
+    if (!doc || doc.resetTime.getTime() <= now) {
+      const resetTime = new Date(now + this.windowMs);
+      await RateLimitModel.findByIdAndUpdate(
+        id,
+        { $set: { totalHits: 1, resetTime } },
+        { upsert: true },
+      );
+      return { totalHits: 1, resetTime };
+    }
+    const updated = await RateLimitModel.findByIdAndUpdate(
+      id,
+      { $inc: { totalHits: 1 } },
+      { returnDocument: 'after' },
+    ).lean() as { totalHits: number; resetTime: Date };
+    return { totalHits: updated.totalHits, resetTime: updated.resetTime };
+  }
+  async decrement(key: string): Promise<void> {
+    const id = `${this.prefix}:${key}`;
+    await RateLimitModel.updateOne(
+      { _id: id, totalHits: { $gt: 0 } },
+      { $inc: { totalHits: -1 } },
+    );
+  }
+  async resetKey(key: string): Promise<void> {
+    await RateLimitModel.deleteOne({ _id: `${this.prefix}:${key}` });
+  }
+}
+
+function isTrustedProxy(ip: string): boolean {
+  const clean = ip.replace(/^::ffff:/, '');
+  if (clean === '127.0.0.1' || clean === '::1') return true;
+  if (clean.startsWith('10.') || clean.startsWith('192.168.')) return true;
+  if (clean.startsWith('172.')) {
+    const second = Number(clean.split('.')[1]);
+    return second >= 16 && second <= 31;
+  }
+  return false;
+}
+
+function clientIp(req: Request): string {
+  const cfIp = req.get('cf-connecting-ip')?.trim();
+  if (cfIp) return cfIp;
+  const xff = (req.get('x-forwarded-for') || '').split(',')[0].trim();
+  if (xff) return xff;
+  return req.ip || 'unknown';
+}
+
+function isCrossSiteRequest(req: Request): boolean {
+  const origin = normalizeOrigin(req.get('origin') || '');
+  return Boolean(origin) && origin !== `${req.protocol}://${req.get('host')}`;
+}
 
 interface TokenPayload {
   sub: string;
@@ -97,27 +175,27 @@ function signAuthToken(user: User): string {
   });
 }
 
-function setAuthCookie(res: Response, token: string) {
+function setAuthCookie(res: Response, token: string, crossSite: boolean) {
   res.cookie(TOKEN_COOKIE, token, {
     httpOnly: true,
-    sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'strict',
-    secure: process.env.NODE_ENV === 'production',
+    sameSite: crossSite ? 'none' : 'strict',
+    secure: crossSite,
     maxAge: COOKIE_MAX_AGE_MS,
     path: '/',
   });
 }
 
-function clearAuthCookie(res: Response) {
+function clearAuthCookie(res: Response, crossSite: boolean) {
   res.clearCookie(TOKEN_COOKIE, {
     httpOnly: true,
-    sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'strict',
-    secure: process.env.NODE_ENV === 'production',
+    sameSite: crossSite ? 'none' : 'strict',
+    secure: crossSite,
     path: '/',
   });
 }
 
-function safeUser(u: User): Omit<User, 'passwordHash' | 'tokenVersion'> {
-  const { passwordHash: _, tokenVersion: __, ...safe } = u;
+function safeUser(u: User): Omit<User, 'passwordHash' | 'tokenVersion' | 'failedLogins' | 'lockedUntil'> {
+  const { passwordHash: _, tokenVersion: __, failedLogins: ___, lockedUntil: ____, ...safe } = u;
   return safe;
 }
 
@@ -185,7 +263,7 @@ await ensureDefaultAdmin();
 const repo = new LiveRepository();
 const app = express();
 app.disable('x-powered-by');
-app.set('trust proxy', 1);
+app.set('trust proxy', isTrustedProxy);
 
 // Allow the separately hosted Vercel frontend to send authenticated requests.
 app.use((req, res, next) => {
@@ -245,41 +323,94 @@ app.use('/api', (req, res, next) => {
   next();
 });
 
-// Login endpoint (bcrypt verification + JWT with 1d expiry)
-app.post(
-  '/api/auth/login',
-  rateLimit({
-    windowMs: 15 * 60 * 1000,
-    limit: 10,
-    skipSuccessfulRequests: true,
-    standardHeaders: true,
-    legacyHeaders: false,
-    message: { error: 'Too many sign-in attempts. Try again in 15 minutes.' },
-  }),
-  async (req, res) => {
-    const v = z
-      .object({
-        mobile: phone,
-        password: z.string().min(1, 'Password is required'),
-        role: z.enum(['Sales', 'Ops', 'Admin']),
-      })
-      .parse(req.body);
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  skipSuccessfulRequests: true,
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: new MongoRateLimitStore('login', 15 * 60 * 1000),
+  keyGenerator: (req) => ipKeyGenerator(clientIp(req)),
+  message: { error: 'Too many sign-in attempts. Try again in 15 minutes.' },
+});
 
-    const s = await state();
-    const u = s.users.find((x) => x.mobile === v.mobile && x.active);
-    const validHash = Boolean(u?.passwordHash && (await bcrypt.compare(v.password, u.passwordHash)));
-    const roleMatches = Boolean(u && u.role === v.role);
-    check(u && validHash && roleMatches, 'Invalid mobile number, password, or selected role');
+const gateLimiter = rateLimit({
+  windowMs: 60000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: new MongoRateLimitStore('gate', 60000),
+  keyGenerator: (req) => ipKeyGenerator(clientIp(req)),
+  message: { error: 'Too many token checks. Try again in a minute.' },
+});
 
-    const token = signAuthToken(u);
-    setAuthCookie(res, token);
-    res.set('X-Auth-Token', token);
-    res.json({ ...safeUser(u), token });
-  },
-);
+// Login endpoint (bcrypt verification + JWT with 12h expiry + per-account lockout)
+app.post('/api/auth/login', loginLimiter, async (req, res) => {
+  const v = z
+    .object({
+      mobile: phone,
+      password: z.string({ error: 'Password is required' }).min(1, 'Password is required'),
+      role: z.enum(['Sales', 'Ops', 'Admin'], { error: 'Choose who you are signing in as' }),
+    })
+    .parse(req.body);
 
-app.post('/api/auth/logout', (_req, res) => {
-  clearAuthCookie(res);
+  const s = await state();
+  const u = s.users.find((x) => x.mobile === v.mobile && x.active);
+
+  if (u?.lockedUntil && Date.parse(u.lockedUntil) > Date.now()) {
+    throw new HttpError(
+      429,
+      'Too many failed attempts for this number. Try again in 15 minutes.',
+    );
+  }
+
+  const validHash = await bcrypt.compare(v.password, u?.passwordHash || DUMMY_BCRYPT_HASH);
+  const roleMatches = Boolean(u && u.role === v.role);
+
+  if (!u || !validHash || !roleMatches) {
+    if (u) {
+      await transact((curr) => {
+        const target = curr.users.find((x) => x.id === u.id);
+        if (!target) return;
+        const lockExpired = Boolean(
+          target.lockedUntil && Date.parse(target.lockedUntil) <= Date.now(),
+        );
+        const attempts = (lockExpired ? 0 : target.failedLogins || 0) + 1;
+        target.failedLogins = attempts;
+        target.lockedUntil =
+          attempts >= ACCOUNT_LOCK_LIMIT
+            ? new Date(Date.now() + ACCOUNT_LOCK_MS).toISOString()
+            : undefined;
+      });
+    }
+    throw new HttpError(400, 'Invalid mobile number, password, or selected role');
+  }
+
+  if (u.failedLogins || u.lockedUntil) {
+    await transact((curr) => {
+      const target = curr.users.find((x) => x.id === u.id);
+      if (target) {
+        target.failedLogins = 0;
+        target.lockedUntil = undefined;
+      }
+    });
+  }
+
+  const token = signAuthToken(u);
+  setAuthCookie(res, token, isCrossSiteRequest(req));
+  res.set('X-Auth-Token', token);
+  res.json({ ...safeUser(u), token });
+});
+
+app.post('/api/auth/logout', async (req, res) => {
+  const u = await resolveSessionUser(req);
+  if (u) {
+    await transact((s) => {
+      const target = s.users.find((x) => x.id === u.id);
+      if (target) target.tokenVersion = (target.tokenVersion || 0) + 1;
+    });
+  }
+  clearAuthCookie(res, isCrossSiteRequest(req));
   res.json(null);
 });
 
@@ -289,21 +420,11 @@ app.get('/api/auth/me', async (req, res) => {
 });
 
 // Public Gate Check endpoint (optionally enriches response for signed-in Ops/Admin)
-app.get(
-  '/api/gate/:token',
-  rateLimit({
-    windowMs: 60000,
-    limit: 10,
-    standardHeaders: true,
-    legacyHeaders: false,
-    message: { error: 'Too many token checks. Try again in a minute.' },
-  }),
-  async (req, res) => {
-    const u = await resolveSessionUser(req);
-    const result = await repo.gate(String(req.params.token), u?.id);
-    res.json(result);
-  },
-);
+app.get('/api/gate/:token', gateLimiter, async (req, res) => {
+  const u = await resolveSessionUser(req);
+  const result = await repo.gate(String(req.params.token), u?.id);
+  res.json(result);
+});
 
 // Invoice PDF download (signed link or authenticated owner/Ops/Admin)
 app.get('/api/invoices/:id', async (req, res) => {
@@ -316,7 +437,8 @@ app.get('/api/invoices/:id', async (req, res) => {
       verifyLink(o.id, Number(req.query.expires), String(req.query.signature || '')),
     'Access restricted',
   );
-  res.type('application/pdf').send(await pdf(s, o));
+  const buffer = await pdf(s, o);
+  res.type('application/pdf').send(buffer);
 });
 
 // Require valid JWT for all remaining /api routes
@@ -402,11 +524,13 @@ app.post('/api/command', async (req, res) => {
 
 app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   const status =
-    error.message === 'Session expired'
-      ? 401
-      : error.message === 'Access restricted'
-        ? 403
-        : 400;
+    error instanceof HttpError
+      ? error.status
+      : error.message === 'Session expired'
+        ? 401
+        : error.message === 'Access restricted'
+          ? 403
+          : 400;
   res.status(status).json({
     error:
       error instanceof z.ZodError

@@ -1,7 +1,33 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { chromium } from '@playwright/test';
+import { chromium, type Browser } from '@playwright/test';
 import { money, due, check, orderStatusLabel, type State, type Order } from '../../../packages/shared/src/index.js';
+
+let sharedBrowser: Browser | null = null;
+let launchingBrowser: Promise<Browser> | null = null;
+
+async function getBrowser(): Promise<Browser> {
+  if (sharedBrowser?.isConnected()) return sharedBrowser;
+  if (!launchingBrowser) {
+    const channel = process.env.PDF_BROWSER_CHANNEL?.trim();
+    launchingBrowser = chromium
+      .launch({
+        headless: true,
+        ...(channel ? { channel } : {}),
+      })
+      .then((browser) => {
+        sharedBrowser = browser;
+        browser.on('disconnected', () => {
+          if (sharedBrowser === browser) sharedBrowser = null;
+        });
+        return browser;
+      })
+      .finally(() => {
+        launchingBrowser = null;
+      });
+  }
+  return launchingBrowser;
+}
 
 const esc = (v: unknown) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -176,16 +202,14 @@ export async function pdf(s: State, o: Order) {
 </body>
 </html>`;
 
-  const browser = await chromium.launch({
-    channel: process.env.PDF_BROWSER_CHANNEL || 'chrome',
-    headless: true,
-  });
+  const browser = await getBrowser();
+  const context = await browser.newContext();
   try {
-    const page = await browser.newPage();
+    const page = await context.newPage();
     await page.setContent(html);
     await page.evaluate(() => document.fonts.ready);
     return await page.pdf({ format: 'A4', printBackground: true });
   } finally {
-    await browser.close();
+    await context.close();
   }
 }
