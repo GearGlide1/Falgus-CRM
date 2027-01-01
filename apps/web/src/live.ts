@@ -44,6 +44,10 @@ async function request<T>(path: string, data?: unknown): Promise<T> {
     setStoredToken(nextToken);
   }
   const value = await r.json().catch(() => ({ error: 'Unexpected server response' }));
+  if (value && typeof value === 'object' && 'token' in value && typeof value.token === 'string') {
+    setStoredToken(value.token);
+    delete (value as Record<string, unknown>).token;
+  }
   if (!r.ok) {
     if (r.status === 401) setStoredToken(null);
     throw Error(value.error || 'Request failed');

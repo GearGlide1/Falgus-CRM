@@ -274,7 +274,7 @@ app.post(
     const token = signAuthToken(u);
     setAuthCookie(res, token);
     res.set('X-Auth-Token', token);
-    res.json(safeUser(u));
+    res.json({ ...safeUser(u), token });
   },
 );
 

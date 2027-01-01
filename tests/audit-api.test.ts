@@ -106,6 +106,7 @@ describe('live HTTP audit contracts',()=>{
   const bearer=res.headers.get('x-auth-token');
   expect(bearer).toBeTruthy();
   const user=await res.json();
+  expect(user.token).toBe(bearer);
   expect(user).toMatchObject({name:'Anurag',mobile:'8527290989',role:'Admin',active:true});
   expect(user.passwordHash).toBeUndefined();
 
