@@ -1,3 +1,5 @@
+import { Form } from '../components/Form';
+import { humanizeError } from '../../../../packages/shared/src/index';
 import { useState, type FormEvent } from 'react';
 import {
   Search,
@@ -7,8 +9,6 @@ import {
   Moon,
   Languages,
   LogOut,
-  RotateCcw,
-  Upload,
 } from 'lucide-react';
 import {
   due,
@@ -18,10 +18,11 @@ import {
   type State,
   type User,
 } from '../../../../packages/shared/src/index';
-import { demo } from '../api';
 import { t } from '../i18n';
 import { useUnsavedGuard } from '../hooks/useUnsavedGuard';
 import { dateGroupLabel, formatDateShort, formatIST } from '../utils/format';
+import { formatActivityChange, getActivityTitle } from '../utils/activity';
+import { Pagination, usePagination } from '../components/Pagination';
 import {
   Avatar,
   Banner,
@@ -30,7 +31,7 @@ import {
   EmptyState,
   PageHeader,
   RelativeTime,
-  Sheet,
+  Sheet, FilePicker, StatusChip,
 } from '../components/ui';
 
 export function PricePage({
@@ -45,7 +46,10 @@ export function PricePage({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  useUnsavedGuard(nextPrice !== String(s.settings.price / 100));
   const parsedPaise = Math.round(Number(nextPrice) * 100);
+  const priceHistory = s.prices.slice().reverse();
+  const historyPager = usePagination(priceHistory, String(priceHistory.length));
 
   async function confirmUpdate() {
     setBusy(true);
@@ -54,7 +58,7 @@ export function PricePage({
       await run({ action: 'price.set', data: { price: parsedPaise } });
       setConfirmOpen(false);
     } catch (e) {
-      setError((e as Error).message);
+      setError(humanizeError(e));
     } finally {
       setBusy(false);
     }
@@ -86,10 +90,11 @@ export function PricePage({
                 onChange={(e) => setNextPrice(e.target.value)}
               />
             </div>
+            {(!nextPrice.trim() || !Number.isFinite(parsedPaise) || parsedPaise < 0) && <small className="field-error">{t('Enter a non-negative price.')}</small>}
             <button
               type="button"
               className="primary"
-              disabled={!Number.isFinite(parsedPaise) || parsedPaise < 0}
+              disabled={busy || !nextPrice.trim() || !Number.isFinite(parsedPaise) || parsedPaise < 0}
               onClick={() => setConfirmOpen(true)}
             >
               {t('Update price')}
@@ -101,20 +106,32 @@ export function PricePage({
           <div className="card-head" style={{ padding: '20px 20px 0' }}>
             <h2>{t('Price history')}</h2>
           </div>
-          {s.prices.length ? (
-            s.prices
-              .slice()
-              .reverse()
-              .map((p, i) => (
-                <div className="list-row" key={i}>
-                  <div className="list-row-main">
-                    <span className="list-row-title tabular">{money(p.price)} / kg</span>
-                    <span className="list-row-sub">
-                      {p.by} · <RelativeTime iso={p.at} showExact />
-                    </span>
+          {priceHistory.length ? (
+            <>
+              {historyPager.pageItems.map((p, i) => {
+                const actorName = s.users.find((u) => u.id === p.by)?.name || p.by;
+                return (
+                  <div className="list-row" key={`${p.at}-${i}`}>
+                    <div className="list-row-main">
+                      <span className="list-row-title tabular">{money(p.price)} / kg</span>
+                      <span className="list-row-sub">
+                        {actorName} · <RelativeTime iso={p.at} showExact />
+                      </span>
+                    </div>
                   </div>
-                </div>
-              ))
+                );
+              })}
+              <Pagination
+                page={historyPager.page}
+                pageSize={historyPager.pageSize}
+                total={historyPager.total}
+                totalPages={historyPager.totalPages}
+                start={historyPager.start}
+                end={historyPager.end}
+                onPageChange={historyPager.setPage}
+                onPageSizeChange={historyPager.setPageSize}
+              />
+            </>
           ) : (
             <EmptyState title={t('No activity yet.')} />
           )}
@@ -141,7 +158,6 @@ export function ProfilePage({
   onToggleTheme,
   onToggleLanguage,
   onLogout,
-  onResetDemo,
 }: {
   user: User;
   theme: 'light' | 'dark';
@@ -149,16 +165,12 @@ export function ProfilePage({
   onToggleTheme: () => void;
   onToggleLanguage: () => void;
   onLogout: () => void;
-  onResetDemo?: () => Promise<void>;
 }) {
-  const [resetOpen, setResetOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-
   return (
     <>
       <PageHeader title={t('Profile')} />
 
-      <Card>
+      <Card className="profile-card">
         <div className="form-section">
           <span className="form-section-title">{t('Account')}</span>
           <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
@@ -193,31 +205,9 @@ export function ProfilePage({
               <LogOut size={16} />
               {t('Log out')}
             </button>
-            {demo && onResetDemo && (
-              <button type="button" className="btn-danger" onClick={() => setResetOpen(true)}>
-                <RotateCcw size={16} />
-                {t('Reset demo data')}
-              </button>
-            )}
           </div>
         </div>
       </Card>
-
-      <ConfirmSheet
-        open={resetOpen}
-        title={t('Reset demo data')}
-        description={t('Reset all demo records?')}
-        confirmLabel={t('Reset')}
-        danger
-        busy={busy}
-        onConfirm={async () => {
-          setBusy(true);
-          await onResetDemo?.();
-          setBusy(false);
-          setResetOpen(false);
-        }}
-        onClose={() => setResetOpen(false)}
-      />
     </>
   );
 }
@@ -238,6 +228,7 @@ export function SettingsPage({
 
   function handleLogo(file?: File) {
     if (!file) return;
+    if (!['image/jpeg','image/png','image/webp'].includes(file.type)) {setError(t('Please choose a JPEG, PNG, or WebP image.'));return;}
     if (file.size > 5 * 1024 * 1024) {
       setError('Logo must be under 5 MB');
       return;
@@ -254,7 +245,7 @@ export function SettingsPage({
     e.preventDefault();
     const raw = Object.fromEntries(new FormData(e.currentTarget));
     const data: Record<string, unknown> = { ...raw, logo };
-    for (const k of ['price', 'gst', 'minKg', 'maxKg']) {
+    for (const k of ['price', 'gst', 'minKg', 'maxKg', 'pickupTolerancePct']) {
       data[k] = Number(raw[k]);
     }
     setBusy(true);
@@ -263,7 +254,7 @@ export function SettingsPage({
       await run({ action: 'settings.save', data });
       setDirty(false);
     } catch (err) {
-      setError((err as Error).message);
+      setError(humanizeError(err));
     } finally {
       setBusy(false);
     }
@@ -280,31 +271,31 @@ export function SettingsPage({
         </Banner>
       )}
 
-      <form onChange={() => setDirty(true)} onSubmit={handleSubmit} className="form-stack">
+      <Form onChange={() => setDirty(true)} onSubmit={handleSubmit} className="form-stack">
         <Card>
           <div className="form-section">
             <span className="form-section-title">{t('Branding')}</span>
             <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
               <img src={logo || '/logo.png'} alt={t('Business logo')} className="avatar avatar-lg" />
               <div style={{ flex: 1, minWidth: 200 }} className="file-drop">
-                <Upload size={18} />
-                <input
+                <FilePicker
+                  id="business-logo"
                   type="file"
                   accept="image/png,image/jpeg,image/webp"
                   aria-label={t('Business logo')}
                   onChange={(e) => handleLogo(e.target.files?.[0])}
                 />
               </div>
-              <button
+              {logo && logo !== '/logo.png' && <button
                 type="button"
-                className="btn-sm"
+                className="btn"
                 onClick={() => {
                   setLogo('/logo.png');
                   setDirty(true);
                 }}
               >
                 {t('Reset logo')}
-              </button>
+              </button>}
             </div>
             <div className="form-grid">
               <div className="field">
@@ -323,20 +314,21 @@ export function SettingsPage({
             <div className="form-grid">
               <div className="field">
                 <label htmlFor="st-price">{t('price')}</label>
-                <input id="st-price" name="price" type="number" defaultValue={st.price} required />
+                <input id="st-price" name="price" type="number" min="0" defaultValue={st.price} required />
               </div>
               <div className="field">
                 <label htmlFor="st-gst">{t('gst')}</label>
-                <input id="st-gst" name="gst" type="number" step="0.01" defaultValue={st.gst} required />
+                <input id="st-gst" name="gst" type="number" min="0" max="100" step="0.01" defaultValue={st.gst} required />
               </div>
               <div className="field">
                 <label htmlFor="st-min">{t('minKg')}</label>
-                <input id="st-min" name="minKg" type="number" defaultValue={st.minKg} required />
+                <input id="st-min" name="minKg" type="number" min="1" defaultValue={st.minKg} required />
               </div>
               <div className="field">
                 <label htmlFor="st-max">{t('maxKg')}</label>
-                <input id="st-max" name="maxKg" type="number" defaultValue={st.maxKg} required />
+                <input id="st-max" name="maxKg" type="number" min="1" defaultValue={st.maxKg} required />
               </div>
+              <div className="field"><label htmlFor="st-tolerance">{t('Pickup weight tolerance (%)')}</label><input id="st-tolerance" name="pickupTolerancePct" type="number" min="0" max="100" step="0.1" defaultValue={st.pickupTolerancePct ?? 2} required /></div>
               <div className="field">
                 <label htmlFor="st-oprefix">{t('orderPrefix')}</label>
                 <input id="st-oprefix" name="orderPrefix" defaultValue={st.orderPrefix} required />
@@ -392,13 +384,6 @@ export function SettingsPage({
             </div>
           </div>
 
-          <div className="form-section">
-            <span className="form-section-title">{t('Email alerts')}</span>
-            <div className="field">
-              <label htmlFor="st-rec">{t('recipients')}</label>
-              <input id="st-rec" name="recipients" defaultValue={st.recipients} placeholder="ops@example.com, accounts@example.com" />
-            </div>
-          </div>
         </Card>
 
         <div className="sticky-footer">
@@ -406,29 +391,41 @@ export function SettingsPage({
             {busy ? t('Saving…') : t('Save settings')}
           </button>
         </div>
-      </form>
+      </Form>
     </>
   );
 }
 
 export function ActivityPage({ s }: { s: State }) {
   const [search, setSearch] = useState('');
-  const [selected, setSelected] = useState<State['activity'][number] | null>(null);
+  const [selected, setSelected] = useState<NonNullable<State['activityView']>[number] | null>(null);
 
-  const items = s.activity
+  const source = s.activityView || [];
+  const items = source
     .slice()
     .reverse()
-    .filter((a) =>
-      `${a.action} ${a.by} ${a.record}`.toLowerCase().includes(search.toLowerCase()),
-    );
+    .filter((a) => {
+      const title = getActivityTitle(a.action);
+      return `${title} ${a.by} ${a.record}`
+        .toLowerCase()
+        .includes(search.trim().toLowerCase());
+    });
+
+  const pager = usePagination(items, search.trim().toLowerCase());
 
   const grouped: { label: string; rows: typeof items }[] = [];
-  for (const a of items) {
+  for (const a of pager.pageItems) {
     const label = dateGroupLabel(a.at);
     const last = grouped[grouped.length - 1];
     if (last && last.label === label) last.rows.push(a);
     else grouped.push({ label, rows: [a] });
   }
+
+  const formattedChanges = selected
+    ? selected.changes
+        .map((c) => formatActivityChange(c))
+        .filter((row): row is NonNullable<typeof row> => Boolean(row))
+    : [];
 
   return (
     <>
@@ -448,24 +445,36 @@ export function ActivityPage({ s }: { s: State }) {
 
       <Card flush>
         {grouped.length ? (
-          grouped.map((g) => (
-            <div key={g.label}>
-              <div className="date-group-header">{g.label}</div>
-              {g.rows.map((a, i) => (
-                <div className="list-row" key={`${a.at}-${i}`}>
-                  <div className="list-row-main">
-                    <span className="list-row-title">{a.action}</span>
-                    <span className="list-row-sub">
-                      {a.by} · <RelativeTime iso={a.at} showExact />
-                    </span>
+          <>
+            {grouped.map((g) => (
+              <div key={g.label}>
+                <div className="date-group-header">{g.label}</div>
+                {g.rows.map((a, i) => (
+                  <div className="list-row" key={`${a.at}-${i}`}>
+                    <div className="list-row-main">
+                      <span className="list-row-title">{getActivityTitle(a.action)}</span>
+                      <span className="list-row-sub truncate" title={`${a.record} · ${a.by} · ${formatIST(a.at)}`}>
+                        {a.record ? `${a.record} · ` : ''}
+                        {a.by === 'Unknown user' ? t('Unknown user') : a.by} ·{' '}
+                        <RelativeTime iso={a.at} />
+                      </span>
+                    </div>
+                    {a.changes.length > 0 && <button type="button" className="btn-ghost" onClick={() => setSelected(a)}>{t('View diff')} ›</button>}
                   </div>
-                  <button type="button" className="btn-sm" onClick={() => setSelected(a)}>
-                    {t('Changes')}
-                  </button>
-                </div>
-              ))}
-            </div>
-          ))
+                ))}
+              </div>
+            ))}
+            <Pagination
+              page={pager.page}
+              pageSize={pager.pageSize}
+              total={pager.total}
+              totalPages={pager.totalPages}
+              start={pager.start}
+              end={pager.end}
+              onPageChange={pager.setPage}
+              onPageSizeChange={pager.setPageSize}
+            />
+          </>
         ) : (
           <EmptyState title={t('No activity yet.')} />
         )}
@@ -473,17 +482,47 @@ export function ActivityPage({ s }: { s: State }) {
 
       <Sheet
         open={Boolean(selected)}
-        title={selected?.action || t('Changes')}
+        title={selected ? getActivityTitle(selected.action) : t('Changes')}
         onClose={() => setSelected(null)}
       >
         {selected && (
           <div className="form-stack">
-            <small>
-              {selected.by} · {formatIST(selected.at)}
-            </small>
-            <pre className="diff-block">
-              {JSON.stringify({ before: selected.before, after: selected.after }, null, 2)}
-            </pre>
+            <div className="activity-sheet-meta">
+              {selected.record && (
+                <strong className="activity-sheet-subject">{selected.record}</strong>
+              )}
+              <small>
+                {selected.by === 'Unknown user' ? t('Unknown user') : selected.by} ·{' '}
+                {formatIST(selected.at)}
+              </small>
+            </div>
+
+            {formattedChanges.length > 0 ? (
+              <dl className="activity-diff-list">
+                {formattedChanges.map((row, idx) => (
+                  <div key={`${row.label}-${idx}`} className="activity-diff-row">
+                    <dt>{row.label}</dt>
+                    <dd>
+                      {row.kind === 'changed' ? (
+                        <span className="activity-diff-change">
+                          <span className="activity-diff-old">{row.before}</span>
+                          <span className="activity-diff-arrow" aria-hidden="true">→</span>
+                          <span className="activity-diff-new">{row.after}</span>
+                        </span>
+                      ) : row.kind === 'removed' ? (
+                        <span className="activity-diff-removed">
+                          {row.before} ({t('Removed')})
+                        </span>
+                      ) : (
+                        <span className="activity-diff-new">{row.after}</span>
+                      )}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            ) : (
+              <p className="activity-empty">{t('No details available')}</p>
+            )}
           </div>
         )}
       </Sheet>
@@ -494,124 +533,206 @@ export function ActivityPage({ s }: { s: State }) {
 export function InvoicePage({ o, s }: { o: Order; s: State }) {
   if (!o.invoice) return null;
   const b = o.invoice.business;
+  const farmer = s.farmers.find((f) => f.id === o.farmerId);
   const payments = s.payments.filter((p) => p.orderId === o.id);
+  const subtotal = Math.round(o.kg * o.rate);
+  const taxAmount = Math.max(0, o.total - subtotal);
+  const balance = due(o);
 
   return (
     <>
       <div className="no-print">
         <PageHeader
           title={t('Invoice')}
-          badge={<span className="chip tabular">{o.invoice.number}</span>}
           backTo={`/order/${o.id}`}
-          action={
-            <>
-              {!demo && (
-                <a className="btn primary" href={`/api/invoices/${o.id}`} target="_blank" rel="noreferrer">
-                  <Download size={16} />
-                  {t('Download PDF')}
-                </a>
-              )}
-              <button type="button" className={demo ? 'primary' : ''} onClick={() => window.print()}>
-                <Printer size={16} />
-                {t('Print / Save PDF')}
-              </button>
-            </>
+          meta={
+            <span className="order-header-number tabular">{o.invoice.number}</span>
           }
         />
       </div>
 
       <article className="invoice-paper">
-        {demo && <div className="invoice-watermark">{t('DEMO')}</div>}
-        <div className="invoice-top">
-          <img src={b.logo || '/logo.png'} alt="Logo" />
+        {/* 1. Invoice header and invoice number */}
+        <header className="invoice-section invoice-head-row">
           <div>
-            <h2>{b.legalName}</h2>
-            {b.address && <p>{b.address}</p>}
-            <small>GSTIN: {b.gstin || '—'}</small>
+            <span className="invoice-eyebrow">INVOICE / चालान</span>
+            <h2 className="invoice-number tabular">{o.invoice.number}</h2>
           </div>
-        </div>
-
-        <div className="kv-grid">
-          <div className="kv-item">
-            <span className="kv-label">INVOICE / चालान</span>
-            <span className="kv-val tabular">{o.invoice.number}</span>
-          </div>
-          <div className="kv-item">
+          <div className="invoice-date-meta">
             <span className="kv-label">{t('Date')}</span>
-            <span className="kv-val">{formatDateShort(o.date)}</span>
+            <strong className="tabular">{formatDateShort(o.pickedAt || o.date)}</strong>
           </div>
-          <div className="kv-item">
-            <span className="kv-label">{t('Farmer')}</span>
-            <span className="kv-val">{o.farmerName}</span>
+        </header>
+
+        {/* 2. Company information */}
+        <section className="invoice-section invoice-company">
+          <img src={b.logo || '/logo.png'} alt={b.legalName} />
+          <div className="invoice-company-copy">
+            <h3>{b.legalName}</h3>
+            {b.address && <p>{b.address}</p>}
+            <small className="tabular">
+              {[
+                b.gstin ? `GSTIN: ${b.gstin}` : '',
+                b.pan ? `PAN: ${b.pan}` : '',
+                b.phone ? b.phone : '',
+                b.email ? b.email : '',
+              ]
+                .filter(Boolean)
+                .join(' · ') || '—'}
+            </small>
           </div>
-          <div className="kv-item">
-            <span className="kv-label">{t('Order')}</span>
-            <span className="kv-val tabular">{o.number}</span>
+        </section>
+
+        {/* 3. Farmer and order information */}
+        <section className="invoice-section invoice-parties">
+          <div className="kv-grid">
+            <div className="kv-item">
+              <span className="kv-label">{t('Farmer')}</span>
+              <span className="kv-val">{o.farmerName}</span>
+              {farmer && (
+                <small>
+                  {[farmer.village, farmer.district].filter(Boolean).join(', ')}
+                </small>
+              )}
+            </div>
+            <div className="kv-item">
+              <span className="kv-label">{t('Order')}</span>
+              <span className="kv-val tabular">{o.number}</span>
+              <small className="tabular">
+                {t('Pickup date')}: {formatDateShort(o.date)}
+                {o.loadedKg ? ` · ${t('Loaded')}: ${o.loadedKg.toLocaleString('en-IN')} kg` : ''}
+              </small>
+            </div>
           </div>
-        </div>
+        </section>
 
-        <table className="invoice-table">
-          <thead>
-            <tr>
-              <th>Description / विवरण</th>
-              <th>Qty / मात्रा</th>
-              <th>Rate / दर</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td>Mushroom compost / मशरूम कम्पोस्ट</td>
-              <td className="tabular">{o.kg.toLocaleString('en-IN')} kg</td>
-              <td className="tabular">{money(o.rate)}</td>
-            </tr>
-          </tbody>
-        </table>
-
-        <div>
-          <p>GST / जीएसटी: {o.gst}%</p>
-          <h2 className="tabular" style={{ marginTop: 6 }}>
-            Total / कुल: {money(o.total)}
-          </h2>
-          <p className="tabular" style={{ marginTop: 4 }}>
-            Received / प्राप्त: {money(o.received)} · Due / बकाया: {money(due(o))}
-          </p>
-        </div>
-
-        {payments.length > 0 && (
-          <table className="invoice-table">
-            <thead>
-              <tr>
-                <th>{t('Date')}</th>
-                <th>{t('Mode')}</th>
-                <th>{t('Amount (₹)')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {payments.map((p) => (
-                <tr key={p.id}>
-                  <td className="tabular">{p.at.slice(0, 10)}</td>
-                  <td>
-                    {t(p.mode)} {p.reverses ? '(reversal)' : ''}
-                  </td>
-                  <td className="tabular">{money(p.amount)}</td>
+        <StatusChip order={o} />
+        <p>{t('Billed quantity')}: {o.kg} kg</p>
+        {/* 4. Product and quantity details */}
+        <section className="invoice-section">
+          <div className="invoice-table-wrap">
+            <table className="invoice-table invoice-line-item">
+              <thead>
+                <tr>
+                  <th>
+                    {t('Description')}
+                    <span className="col-sub">विवरण</span>
+                  </th>
+                  <th className="num-col">
+                    Qty
+                    <span className="col-sub">मात्रा</span>
+                  </th>
+                  <th className="num-col">
+                    {t('Rate')}
+                    <span className="col-sub">दर</span>
+                  </th>
+                  <th className="num-col">
+                    {t('Amount')}
+                    <span className="col-sub">राशि</span>
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Mushroom compost / मशरूम कम्पोस्ट</td>
+                  <td className="num-col tabular">{o.kg.toLocaleString('en-IN')} kg</td>
+                  <td className="num-col tabular">{money(o.rate)}</td>
+                  <td className="num-col tabular">{money(subtotal)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* 5. Tax and financial summary */}
+        <section className="invoice-section invoice-summary">
+          <div className="invoice-summary-box">
+            {['Cancelled','Rejected'].includes(o.status) ? <strong>{t('Cancelled — nothing due')}</strong> : balance === 0 && <strong className="paid-stamp">{t('PAID IN FULL')}</strong>}
+            <div className="invoice-summary-row">
+              <span>{t('Subtotal')} / उप-कुल</span>
+              <span className="tabular">{money(subtotal)}</span>
+            </div>
+            <div className="invoice-summary-row">
+              <span>
+                GST / जीएसटी ({o.gst}%)
+              </span>
+              <span className="tabular">{money(taxAmount)}</span>
+            </div>
+            <div className="invoice-summary-row invoice-summary-total">
+              <span>{t('Total')} / कुल</span>
+              <span className="tabular">{money(o.total)}</span>
+            </div>
+            <div className="invoice-summary-row">
+              <span>{t('Received')} / प्राप्त</span>
+              <span className="tabular">{money(o.received)}</span>
+            </div>
+            <div className="invoice-summary-row invoice-summary-balance">
+              <span>{t('Balance due')} / बकाया</span>
+              <span className="tabular">{money(balance)}</span>
+            </div>
+          </div>
+        </section>
+
+        {/* 6. Payment history */}
+        {payments.length > 0 && (
+          <section className="invoice-section">
+            <h3 className="invoice-subheading">{t('Payment history')}</h3>
+            <div className="invoice-table-wrap">
+              <table className="invoice-table">
+                <thead>
+                  <tr>
+                    <th>{t('Date')}</th>
+                    <th>{t('Mode')}</th>
+                    <th>{t('Reference')}</th>
+                    <th className="num-col">{t('Amount')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {payments.map((p) => (
+                    <tr key={p.id}>
+                      <td className="tabular nowrap-col">{formatDateShort(p.at)}</td>
+                      <td>
+                        {t(p.mode)} {p.reverses ? `(${t('Reversal')})` : ''}
+                      </td>
+                      <td className="tabular">{p.reference || '—'}</td>
+                      <td className="num-col tabular">{money(p.amount)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
         )}
 
-        <div>
-          {(b.bank || b.upi) && (
-            <p>
-              {b.bank}
-              {b.bank && b.upi ? ' · ' : ''}
-              {b.upi ? `UPI: ${b.upi}` : ''}
-            </p>
-          )}
-          {b.paymentNote && <p>{b.paymentNote}</p>}
-          {o.invoice.revisedAt && <small>Revised: {formatIST(o.invoice.revisedAt)}</small>}
-          {demo && <small style={{ display: 'block', marginTop: 8 }}>{t('Email: simulated · No email is sent in demo mode.')}</small>}
-        </div>
+        {/* 7. Bank and payment information */}
+        {(b.bank || b.upi || b.paymentNote || o.invoice.revisedAt) && (
+          <section className="invoice-section invoice-footer-notes">
+            {(b.bank || b.upi) && (
+              <p>
+                <strong>{t('Bank & payment details')}:</strong>{' '}
+                {[b.bank, b.upi ? `UPI: ${b.upi}` : ''].filter(Boolean).join(' · ')}
+              </p>
+            )}
+            {b.paymentNote && <p>{b.paymentNote}</p>}
+            {o.invoice.revisedAt && (
+              <small>
+                {t('Revised')}: {formatIST(o.invoice.revisedAt)}
+              </small>
+            )}
+          </section>
+        )}
+
+        {/* 8. Print / Save PDF action at the bottom */}
+        <footer className="invoice-actions no-print">
+          <a className="btn" href={`/api/invoices/${o.id}`} target="_blank" rel="noreferrer">
+            <Download size={16} />
+            {t('Download PDF')}
+          </a>
+          <button type="button" className="primary" onClick={() => window.print()}>
+            <Printer size={16} />
+            {t('Print / Save PDF')}
+          </button>
+        </footer>
       </article>
     </>
   );

@@ -1,0 +1,140 @@
+import { test, expect } from '@playwright/test';
+
+async function login(page: import('@playwright/test').Page, role='Ops') {
+  await page.goto('/');
+  await page.getByRole('button',{name:`${role} team`,exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Orders',exact:true})).toBeVisible();
+}
+
+test('approve edited values from visible mobile action and guard invalid quantity',async({page})=>{
+  await login(page);
+  await page.getByRole('link',{name:/Rameshwar Yadav/}).click();
+  await page.getByRole('link',{name:'Review order',exact:true}).click();
+  await page.getByLabel('Approved quantity (kg)').fill('0');
+  const approve=page.getByRole('button',{name:'Approve order',exact:true});
+  await expect(approve).toBeInViewport();
+  await approve.click();
+  await expect(page.locator('#rev-kg')).toHaveAttribute('aria-invalid','true');
+  await page.getByLabel('Approved quantity (kg)').fill('500');
+  await page.getByLabel('Remarks',{exact:true}).fill('Reviewed on mobile');
+  await approve.click();
+  await expect(page).toHaveURL(/\/order\//);
+  await expect(page.getByText('Reviewed on mobile',{exact:true})).toBeVisible();
+  await expect(page.locator('.ticket-token')).toHaveText(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  await expect(page.locator('.money-row').first()).toContainText('6,000');
+  await page.getByRole('button',{name:'Mark picked up',exact:true}).click();
+  await page.getByLabel('Loaded weight (kg)').fill('625');
+  await expect(page.getByRole('button',{name:'Confirm pickup'})).toBeDisabled();
+  await expect(page.getByRole('dialog').getByText(/Admin override required/)).toBeVisible();
+});
+
+test('farmer validation is inline and duplicate mobile is explicit',async({page})=>{
+  await login(page,'Sales');
+  await page.goto('/add-farmer');
+  await page.getByRole('button',{name:'Save farmer'}).click();
+  await expect(page.locator('#af-village')).toHaveAttribute('aria-invalid','true');
+  await page.getByLabel('Farmer name').fill('New farmer');
+  await page.getByLabel('Mobile number').fill('abc123');
+  await page.getByLabel('Village',{exact:true}).fill('Village');
+  await page.getByRole('button',{name:'Save farmer'}).click();
+  await expect(page.getByText('Enter a 10-digit mobile number',{exact:true})).toBeVisible();
+  await page.getByLabel('Mobile number').fill('0000000101');
+  await page.getByRole('button',{name:'Save farmer'}).click();
+  await expect(page.getByText('This mobile number is already registered.',{exact:false})).toBeVisible();
+  await expect(page.getByRole('link',{name:'Open that farmer'})).toBeVisible();
+  await expect(page).toHaveURL(/add-farmer/);
+});
+
+test('wizard rejects out-of-range totals and browser Back preserves dirty work',async({page})=>{
+  await login(page,'Sales');
+  await page.getByRole('link',{name:'New order',exact:true}).click();
+  await page.getByLabel('Farmer',{exact:true}).selectOption({label:'Rameshwar Yadav · Kishanpur'});
+  await page.getByRole('button',{name:'Continue',exact:true}).click();
+  await page.getByLabel('Quantity (kg)').fill('100001');
+  await expect(page.locator('.money-due')).toHaveText('—');
+  await page.getByRole('button',{name:'Submit order'}).click();
+  await expect(page.locator('#order-kg')).toHaveAttribute('aria-invalid','true');
+  await page.getByLabel('Quantity (kg)').fill('500');
+  page.once('dialog',dialog=>dialog.dismiss());
+  await page.goBack();
+  await expect(page).toHaveURL(/\/new/);
+  await expect(page.getByLabel('Quantity (kg)')).toHaveValue('500');
+});
+
+for(const viewport of [{width:320,height:640},{width:360,height:640},{width:400,height:800},{width:640,height:360}]) {
+ test(`scanner remains square and clear of nav at ${viewport.width}x${viewport.height}`,async({page})=>{
+  await page.setViewportSize(viewport);
+  await login(page);
+  await page.goto('/gate');
+  await page.evaluate(()=>{
+    const canvas=document.createElement('canvas');canvas.width=1280;canvas.height=720;
+    const ctx=canvas.getContext('2d')!;ctx.fillStyle='#345';ctx.fillRect(0,0,1280,720);
+    navigator.mediaDevices.getUserMedia=async()=>canvas.captureStream(10);
+  });
+  await page.getByRole('button',{name:'Scan QR',exact:true}).click();
+  await expect(page.locator('.gate-scanner-stage')).toBeVisible();
+  const frame=await page.locator('.gate-scan-frame').boundingBox();
+  const nav=await page.locator('.bottom-nav').boundingBox();
+  expect(frame).not.toBeNull();expect(Math.abs(frame!.width-frame!.height)).toBeLessThan(1);
+  if(nav)expect(frame!.y+frame!.height).toBeLessThanOrEqual(nav.y);
+  await expect(page.getByRole('button',{name:'Stop camera',exact:true}).last()).toBeInViewport();
+  await page.screenshot({path:`test-results/audit-scanner-${viewport.width}.png`});
+  await page.getByRole('button',{name:'Stop camera',exact:true}).last().click();
+  await expect(page.getByLabel('Gate token')).toBeVisible();
+ });
+}
+
+test('camera failure is actionable and invoice explains weight and settlement',async({page})=>{
+ await login(page,'Admin');
+ await page.goto('/gate');
+ await page.evaluate(()=>{navigator.mediaDevices.getUserMedia=async()=>{throw new DOMException('raw device error','NotFoundError')}});
+ await page.getByRole('button',{name:'Scan QR',exact:true}).click();
+ await expect(page.getByText('No camera found on this device. Type the gate token instead.')).toBeVisible();
+ await expect(page.getByText('Camera off',{exact:true})).toBeVisible();
+ await page.goto('/home');
+ await page.getByRole('link',{name:/Rajeshwari Verma/}).click();
+ await page.getByRole('link',{name:'View invoice',exact:true}).click();
+ await expect(page.getByText('PAID IN FULL',{exact:true})).toBeVisible();
+ await expect(page.getByText('Billed quantity: 300 kg',{exact:true})).toBeVisible();
+ await expect(page.getByText(/Loaded: 302 kg/)).toBeVisible();
+ await expect(page.locator('.invoice-summary-balance')).toContainText('Balance due');
+ await page.screenshot({path:'test-results/audit-invoice-360.png',fullPage:true});
+});
+
+test('mobile pages fit, profile action clears nav, and reloads retain the session',async({page})=>{
+ await page.setViewportSize({width:360,height:640});
+ await login(page,'Admin');
+ for(const path of ['home','farmers','payments','price','profile','team','settings','reports','activity','gate']){
+   await page.goto('/'+path);
+   await expect(page.locator('main')).toBeVisible();
+   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+   if(path==='profile'){
+     const button=await page.getByRole('button',{name:'Reset demo data',exact:true}).boundingBox();
+     const nav=await page.locator('.bottom-nav').boundingBox();
+     expect(button!.y+button!.height).toBeLessThanOrEqual(nav!.y-12);
+   }
+   if(path==='settings'){
+     await expect(page.getByText('Choose file',{exact:true})).toBeVisible();
+     await expect(page.getByRole('button',{name:'Reset logo',exact:true})).toHaveCount(0);
+   }
+ }
+ for(let n=0;n<5;n++){
+   await page.reload();
+   await expect(page.getByRole('heading',{name:'Gate check',exact:true})).toBeVisible();
+ }
+});
+
+test('startup module failure displays a recovery panel',async({page})=>{
+ await page.route('**/src/main.tsx',route=>route.abort());
+ await page.goto('/');
+ await expect(page.getByRole('heading',{name:'The app could not load'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Reload / फिर लोड करें'})).toBeVisible();
+});
+
+test('Hindi dates and public permission guidance are localized',async({page})=>{
+ await page.addInitScript(()=>localStorage.setItem('language','hi'));
+ await page.goto('/gate');
+ await page.evaluate(()=>{navigator.mediaDevices.getUserMedia=async()=>{throw new DOMException('raw denied','NotAllowedError')}});
+ await page.getByRole('button',{name:'QR स्कैन',exact:true}).click();
+ await expect(page.getByText('कैमरे की अनुमति बंद है। इस साइट को कैमरे की अनुमति दें या गेट टोकन दर्ज करें।')).toBeVisible();
+});

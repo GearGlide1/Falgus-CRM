@@ -1,53 +1,250 @@
 import { z } from 'zod';
 export type Role='Sales'|'Ops'|'Admin';
 export type Status='Requested'|'Approved'|'Picked up'|'Rejected'|'Cancelled';
-export interface User {id:string;name:string;mobile:string;role:Role;active:boolean;passwordHash?:string}
+export interface User {id:string;name:string;mobile:string;role:Role;active:boolean;passwordHash?:string;tokenVersion?:number}
 export interface Farmer {id:string;name:string;mobile:string;village:string;address:string;district:string;by:string}
-export interface Order {id:string;number:string;farmerId:string;farmerName:string;by:string;kg:number;date:string;requestedKg:number;requestedDate:string;rate:number;gst:number;total:number;received:number;status:Status;key:string;token:string;remarks:string;vehicle:string;vehicleType:string;driver:string;driverMobile:string;loadedKg?:number;photo?:string;reason?:string;cancelledBy?:string;pickedAt?:string;invoice?:{number:string;business:Settings;revisedAt?:string}}
+export interface Order {id:string;number:string;farmerId:string;farmerName:string;by:string;kg:number;date:string;requestedKg:number;requestedDate:string;rate:number;gst:number;total:number;received:number;status:Status;key:string;token:string;remarks:string;vehicle:string;vehicleType:string;driver:string;driverMobile:string;varianceReason?:string;varianceApprovedBy?:string;loadedKg?:number;photo?:string;reason?:string;cancelledBy?:string;pickedAt?:string;invoice?:{number:string;business:Settings;revisedAt?:string}}
 export interface Payment {id:string;orderId:string;amount:number;mode:string;reference:string;note:string;photo:string;by:string;at:string;key:string;reverses?:string}
-export interface Settings {name:string;legalName:string;address:string;phone:string;email:string;gstin:string;pan:string;logo:string;bank:string;upi:string;paymentNote:string;price:number;gst:number;minKg:number;maxKg:number;orderPrefix:string;invoicePrefix:string;recipients:string}
-export interface State {users:User[];farmers:Farmer[];orders:Order[];payments:Payment[];settings:Settings;activity:{by:string;at:string;action:string;record:string;before:unknown;after:unknown}[];prices:{price:number;by:string;at:string}[];emails:{orderId:string;at:string;status:string}[]}
+export interface Settings {name:string;legalName:string;address:string;phone:string;email:string;gstin:string;pan:string;logo:string;bank:string;upi:string;paymentNote:string;price:number;gst:number;minKg:number;maxKg:number;orderPrefix:string;invoicePrefix:string;recipients:string;pickupTolerancePct?:number}
+export interface ActivityChange {field:string;kind:'added'|'changed'|'removed';before?:string|number|boolean|null;after?:string|number|boolean|null}
+export interface ActivityItem {by:string;at:string;action:string;record:string;changes:ActivityChange[]}
+export interface State {users:User[];farmers:Farmer[];orders:Order[];payments:Payment[];settings:Settings;activity:{by:string;at:string;action:string;record:string;before:unknown;after:unknown}[];activityView?:ActivityItem[];prices:{price:number;by:string;at:string}[];emails:{orderId:string;at:string;status:string}[]}
 export const defaults:Settings={name:'Falgu’s',legalName:'Swadesh Agro Solution Private Limited',address:'',phone:'',email:'',gstin:'',pan:'',logo:'/logo.png',bank:'',upi:'',paymentNote:'Thank you for growing with us.',price:1200,gst:0,minKg:1,maxKg:100000,orderPrefix:'FG',invoicePrefix:'INV',recipients:''};
 export const empty=():State=>({users:[],farmers:[],orders:[],payments:[],settings:{...defaults},activity:[],prices:[],emails:[]});
 export const money=(p:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'}).format(p/100);
-export const due=(o:Order)=>Math.max(0,o.total-o.received);
+export const due=(o:Order)=>['Approved','Picked up'].includes(o.status)?Math.max(0,o.total-o.received):0;
+export function selectKpis(orders:Order[]) {
+ const active=orders.filter(o=>!['Cancelled','Rejected'].includes(o.status));
+ return {awaitingApproval:active.filter(o=>o.status==='Requested').length,approvedCount:active.filter(o=>o.status==='Approved').length,orderedKg:active.reduce((n,o)=>n+o.kg,0),pickedUpKg:active.filter(o=>o.status==='Picked up').reduce((n,o)=>n+(o.loadedKg??0),0),dueAmount:active.reduce((n,o)=>n+due(o),0),dueOrderCount:active.filter(o=>due(o)>0).length};
+}
+export function orderStatusLabel(o:Order,translate:(s:string)=>string=s=>s) {
+ if(!['Approved','Picked up'].includes(o.status))return translate(o.status);
+ return `${translate(o.status)} · ${translate(due(o)===0?'Paid':o.received>0?'Partially paid':'Payment pending')}`;
+}
+export const normalizeMobile=(value:string)=>{const digits=value.replace(/[\s()+-]/g,'');return digits.length===12&&digits.startsWith('91')?digits.slice(2):digits};
+export const autoPassword=(mobile:string)=>`${normalizeMobile(mobile)}@falgus`;
+export const normalizeToken=(value:string)=>{
+ const raw=value.trim();
+ const match=/\/gate\/([^/?#\s]+)/i.exec(raw);
+ const extracted=match?decodeURIComponent(match[1]):raw;
+ return extracted.replace(/[\s-]/g,'').toUpperCase();
+};
+export function tokenWindow(date:string){const center=new Date(`${date}T00:00:00+05:30`).getTime();return {from:new Date(center-86400000).toISOString(),until:new Date(center+2*86400000).toISOString()}}
+export function pickupVariance(o:Order,loadedKg:number,tolerance=2){return Math.abs(loadedKg-o.kg)>o.kg*tolerance/100+1e-9}
+export function humanizeError(error:unknown):string {
+ if(error instanceof z.ZodError)return error.issues.map(i=>`${i.path.length?`${i.path.join('.')}: `:''}${i.message}`).join('; ');
+ const message=error instanceof Error?error.message:typeof error==='string'?error:'Something went wrong. Please try again.';
+ try {const parsed=JSON.parse(message);if(Array.isArray(parsed))return parsed.map(i=>i.message||'Invalid value').join('; ')}catch{/* ordinary message */}
+ return message;
+}
 export const bill=(kg:number,rate:number,gst:number)=>Math.round(kg*rate)+Math.round(Math.round(kg*rate)*gst/100);
 export const statuses:Status[]=['Requested','Approved','Picked up','Rejected','Cancelled'];
-export type Action='farmer.create'|'farmer.edit'|'order.create'|'order.edit'|'order.vehicle'|'order.approve'|'order.reject'|'order.cancel'|'order.pickup'|'payment.create'|'payment.edit'|'payment.reverse'|'price.set'|'settings.save'|'user.create'|'user.toggle'|'user.reset'|'invoice.resend';
+export type Action='farmer.create'|'farmer.edit'|'order.create'|'order.edit'|'order.vehicle'|'order.approve'|'order.reject'|'order.cancel'|'order.pickup'|'payment.create'|'payment.edit'|'payment.reverse'|'price.set'|'settings.save'|'user.create'|'user.toggle'|'user.reset'|'order.token.rotate'|'order.token.revoke';
 export interface Command {action:Action;id?:string;data:Record<string,unknown>;key?:string}
 export interface Gate {name:string;kg:number;date:string;vehicle:string;verdict:string;farmerPhone?:string;driverPhone?:string;id?:string}
-export interface Api {login(role:Role,mobile?:string,password?:string):Promise<User>;logout():Promise<void>;me():Promise<User|null>;read():Promise<State>;execute(c:Command):Promise<string>;gate(token:string):Promise<Gate>;lookup(mobile:string):Promise<Pick<Farmer,'id'|'name'|'village'>|null>;reset?():Promise<void>}
+export interface Api {login(role:Role,mobile:string,password:string):Promise<User>;logout():Promise<void>;me():Promise<User|null>;read():Promise<State>;execute(c:Command):Promise<string>;gate(token:string):Promise<Gate>;lookup(mobile:string):Promise<Pick<Farmer,'id'|'name'|'village'>|null>}
 export function check(v:unknown,m:string):asserts v {if(!v)throw Error(m)}
-export const phone=z.string().regex(/^\d{10}$/,'Enter a 10-digit mobile number');
-const text=z.string().trim(),required=text.min(1,'Required'),qty=z.coerce.number().positive().max(1000000),date=z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+export const phone=z.string().transform(normalizeMobile).pipe(z.string().regex(/^\d{10}$/,'Enter a 10-digit mobile number'));
+const text=z.string().trim(),required=text.min(1,'Required'),qty=z.coerce.number().int('Enter whole kilograms').positive('Enter a quantity greater than zero').max(1000000),date=z.iso.date();
 const farmer=z.object({name:required,mobile:phone,village:required,address:text.default(''),district:text.default('')});
 export function actor(s:State,id:string){const u=s.users.find(x=>x.id===id&&x.active);check(u,'Session expired');return u}
-export function visible(s:State,u:User):State {const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date());const orders=s.orders.filter(o=>(u.role!=='Sales'||o.by===u.id)&&(u.role!=='Ops'||['Requested','Approved'].includes(o.status)||(o.status==='Picked up'&&(due(o)>0||(o.pickedAt&&new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date(o.pickedAt))===today)))));return {...s,users:s.users.filter(x=>u.role==='Admin'||x.id===u.id).map(({passwordHash:_,...x})=>x),farmers:s.farmers.filter(f=>u.role!=='Sales'||f.by===u.id),orders,payments:s.payments.filter(p=>orders.some(o=>o.id===p.orderId)),settings:u.role==='Admin'?s.settings:{...s.settings,recipients:''},activity:u.role==='Admin'?s.activity:[],emails:u.role==='Sales'?[]:s.emails}}
-export function gate(s:State,token:string,u?:User):Gate {const o=s.orders.find(x=>x.token&&x.token===token.toUpperCase());check(o,'Token not found');const f=s.farmers.find(x=>x.id===o.farmerId)!;return {name:f.name,kg:o.kg,date:o.date,vehicle:o.vehicle,verdict:o.status==='Approved'?'Clear to load':o.status==='Picked up'?`Already picked up · ${o.pickedAt}`:o.status,...(u&&u.role!=='Sales'?{farmerPhone:f.mobile,driverPhone:o.driverMobile,id:o.id}:{})}}
+function buildActivityView(s:State):ActivityItem[] {
+ const userName=(id:unknown)=>typeof id==='string'?(s.users.find(x=>x.id===id)?.name||'Unknown user'):'Unknown user';
+ const farmerName=(id:unknown)=>typeof id==='string'?(s.farmers.find(x=>x.id===id)?.name||'Unknown farmer'):'Unknown farmer';
+ const orderLabel=(o?:Order)=>o?`${o.number} · ${o.farmerName}`:'Unknown order';
+ const isObj=(v:unknown):v is Record<string,unknown>=>Boolean(v)&&typeof v==='object'&&!Array.isArray(v);
+ const norm=(v:unknown)=>v===undefined||v===null?'':v;
+ const pushDiff=(out:ActivityChange[],field:string,b:unknown,a:unknown,isCreate:boolean)=>{
+  const bn=norm(b),an=norm(a);
+  if(isCreate){if(an!=='')out.push({field,kind:'added',after:an as string|number|boolean});return}
+  if(String(bn)===String(an))return;
+  if(bn===''&&an!=='')out.push({field,kind:'added',after:an as string|number|boolean});
+  else if(bn!==''&&an==='')out.push({field,kind:'removed',before:bn as string|number|boolean});
+  else out.push({field,kind:'changed',before:bn as string|number|boolean,after:an as string|number|boolean});
+ };
+ return s.activity.map(ev=>{
+  const before=isObj(ev.before)?ev.before:null;
+  const after=isObj(ev.after)?ev.after:{};
+  const changes:ActivityChange[]=[];
+  let record='';
+  const by=userName(ev.by);
+  switch(ev.action){
+   case 'farmer.create':
+   case 'farmer.edit':{
+    const f=s.farmers.find(x=>x.id===ev.record);
+    record=f?f.name:(typeof after.name==='string'?after.name:'Unknown farmer');
+    const isCreate=ev.action==='farmer.create'||!before;
+    for(const k of ['name','mobile','village','district','address'])pushDiff(changes,k,before?.[k],after[k],isCreate);
+    break;
+   }
+   case 'order.create':{
+    const o=s.orders.find(x=>x.id===ev.record);
+    record=orderLabel(o);
+    const fn=o?.farmerName||farmerName(after.farmerId);
+    changes.push({field:'farmer',kind:'added',after:fn});
+    for(const k of ['kg','date','remarks'])pushDiff(changes,k,null,after[k],true);
+    break;
+   }
+   case 'order.edit':{
+    const o=s.orders.find(x=>x.id===ev.record);
+    record=orderLabel(o);
+    for(const k of ['kg','date','remarks'])if(k in after)pushDiff(changes,k,before?.[k],after[k],!before);
+    break;
+   }
+   case 'order.vehicle':{
+    const o=s.orders.find(x=>x.id===ev.record);
+    record=orderLabel(o);
+    for(const k of ['vehicle','vehicleType','driver','driverMobile'])if(k in after)pushDiff(changes,k,before?.[k],after[k],!before);
+    break;
+   }
+   case 'order.approve':{
+    const o=s.orders.find(x=>x.id===ev.record);
+    record=orderLabel(o);
+    pushDiff(changes,'status',before?.status||'Requested','Approved',false);
+    for(const k of ['kg','date','remarks'])if(k in after)pushDiff(changes,k,before?.[k],after[k],false);
+    break;
+   }
+   case 'order.token.rotate':
+   case 'order.token.revoke':{
+    record=orderLabel(s.orders.find(o=>o.id===ev.record));
+    changes.push({field:'gatePass',kind:'changed',before:'Previous pass',after:ev.action==='order.token.rotate'?'Replaced':'Revoked'});break;
+   }
+   case 'order.reject':{
+    const o=s.orders.find(x=>x.id===ev.record);
+    record=orderLabel(o);
+    pushDiff(changes,'status',before?.status||'Requested','Rejected',false);
+    if(after.reason)pushDiff(changes,'reason',null,after.reason,true);
+    break;
+   }
+   case 'order.cancel':{
+    const o=s.orders.find(x=>x.id===ev.record);
+    record=orderLabel(o);
+    pushDiff(changes,'status',before?.status||'Requested','Cancelled',false);
+    if(after.reason)pushDiff(changes,'reason',null,after.reason,true);
+    pushDiff(changes,'cancelledBy',null,by,true);
+    break;
+   }
+   case 'order.pickup':{
+    const o=s.orders.find(x=>x.id===ev.record);
+    record=orderLabel(o);
+    pushDiff(changes,'status',before?.status||'Approved','Picked up',false);
+    if(after.loadedKg!==undefined)pushDiff(changes,'loadedKg',before?.loadedKg,after.loadedKg,true);
+    if(after.varianceReason)pushDiff(changes,'varianceReason',null,after.varianceReason,true);
+    if(after.varianceOverride)pushDiff(changes,'varianceApprovedBy',null,by,true);
+    if(after.reason)pushDiff(changes,'reason',null,after.reason,true);
+    if(after.photo)pushDiff(changes,'photo',null,'attached',true);
+    break;
+   }
+   case 'payment.create':{
+    const p=s.payments.find(x=>x.id===ev.record);
+    const o=p?s.orders.find(x=>x.id===p.orderId):s.orders.find(x=>x.id===ev.record);
+    record=orderLabel(o);
+    if(o)changes.push({field:'farmer',kind:'added',after:o.farmerName});
+    for(const k of ['amount','mode','reference','note'])pushDiff(changes,k,null,after[k]??p?.[k as keyof Payment],true);
+    if(after.photo||p?.photo)pushDiff(changes,'photo',null,'attached',true);
+    break;
+   }
+   case 'payment.edit':{
+    const p=s.payments.find(x=>x.id===ev.record);
+    const o=p?s.orders.find(x=>x.id===p.orderId):undefined;
+    record=orderLabel(o);
+    for(const k of ['mode','reference','note'])if(k in after)pushDiff(changes,k,before?.[k],after[k],!before);
+    break;
+   }
+   case 'payment.reverse':{
+    const orig=s.payments.find(x=>x.id===ev.record)?.reverses?s.payments.find(x=>x.id===s.payments.find(y=>y.id===ev.record)?.reverses):s.payments.find(x=>x.id===ev.record);
+    const o=orig?s.orders.find(x=>x.id===orig.orderId):undefined;
+    record=orderLabel(o);
+    if(orig)changes.push({field:'amount',kind:'removed',before:Math.abs(orig.amount)});
+    if(orig?.mode)changes.push({field:'mode',kind:'removed',before:orig.mode});
+    if(orig?.reference)changes.push({field:'reference',kind:'removed',before:orig.reference});
+    if(after.reason)changes.push({field:'reason',kind:'added',after:String(after.reason)});
+    break;
+   }
+   case 'price.set':{
+    record='Price per kg';
+    if(after.price!==undefined)changes.push({field:'price',kind:'added',after:after.price as number});
+    break;
+   }
+   case 'settings.save':{
+    record='Business settings';
+    for(const k of ['name','legalName','address','phone','email','gstin','pan','bank','upi','paymentNote','price','gst','minKg','maxKg','orderPrefix','invoicePrefix','recipients']){
+     if(k in after)pushDiff(changes,k,before?.[k],after[k],true);
+    }
+    if(after.logo)changes.push({field:'logo',kind:'added',after:'updated'});
+    break;
+   }
+   case 'user.create':{
+    const target=s.users.find(x=>x.id===ev.record);
+    record=target?.name||'Unknown user';
+    if(target){
+     changes.push({field:'name',kind:'added',after:target.name});
+     changes.push({field:'role',kind:'added',after:target.role});
+     changes.push({field:'mobile',kind:'added',after:target.mobile});
+    }
+    break;
+   }
+   case 'user.toggle':{
+    const target=s.users.find(x=>x.id===ev.record);
+    record=target?.name||'Unknown user';
+    if(target)changes.push({field:'active',kind:'added',after:target.active});
+    break;
+   }
+   case 'user.reset':{
+    const target=s.users.find(x=>x.id===ev.record);
+    record=target?.name||'Unknown user';
+    if(target)changes.push({field:'role',kind:'added',after:target.role});
+    break;
+   }
+   case 'invoice.resend':{
+    const o=s.orders.find(x=>x.id===ev.record);
+    record=orderLabel(o);
+    if(o?.invoice?.number)changes.push({field:'invoiceNumber',kind:'added',after:o.invoice.number});
+    break;
+   }
+   default:{
+    record='';
+   }
+  }
+  return {by,at:ev.at,action:ev.action,record,changes};
+ });
+}
+export function visible(s:State,u:User):State {const orders=s.orders.filter(o=>u.role!=='Sales'||o.by===u.id);return {...s,users:s.users.filter(x=>u.role!=='Sales'||x.id===u.id).map(({passwordHash:_,tokenVersion:__,...x})=>x),farmers:s.farmers.filter(f=>u.role!=='Sales'||f.by===u.id),orders,payments:s.payments.filter(p=>orders.some(o=>o.id===p.orderId)),settings:u.role==='Admin'?s.settings:{...s.settings,recipients:''},activity:[],activityView:u.role==='Admin'?buildActivityView(s):[],emails:[]}}
+export function gate(s:State,token:string,u?:User):Gate {
+ const normalized=normalizeToken(token);
+ check(normalized,'Enter a gate token.');
+ const o=s.orders.find(x=>x.token&&normalizeToken(x.token)===normalized);check(o,'Token not found');
+ const f=s.farmers.find(x=>x.id===o.farmerId);check(f,'Farmer record not found');
+ const window=tokenWindow(o.date),now=Date.now();
+ const verdict=o.status==='Picked up'?'Already collected':o.status==='Cancelled'?'Do not load — cancelled':o.status==='Approved'?(now>=Date.parse(window.from)&&now<Date.parse(window.until)?'Clear to load':'Do not load — outside pickup window'):'Do not load';
+ return {name:f.name,kg:o.kg,date:o.date,vehicle:o.vehicle,verdict,...(u&&u.role!=='Sales'?{farmerPhone:f.mobile,driverPhone:o.driverMobile,id:o.id}:{})};
+}
+function issueToken(s:State,o:Order){const alphabet='23456789ABCDEFGHJKLMNPQRSTUVWXYZ';let token='';do{token='';while(token.length<8){for(const n of crypto.getRandomValues(new Uint8Array(16))){if(n>=Math.floor(256/alphabet.length)*alphabet.length)continue;token+=alphabet[n%alphabet.length];if(token.length===8)break}}}while(s.orders.some(x=>x.token===token));o.token=token}
 export function apply(s:State,userId:string,c:Command):string {
  const u=actor(s,userId),d=c.data,now=new Date().toISOString();let id=c.id||crypto.randomUUID();const ops=()=>check(u.role!=='Sales','Access restricted'),admin=()=>check(u.role==='Admin','Access restricted');
  const order=()=>{const o=s.orders.find(x=>x.id===c.id);check(o&&(u.role!=='Sales'||o.by===u.id),'Order not found');return o};
- const mail=(o:Order)=>s.emails.push({orderId:o.id,at:now,status:'pending'});const revise=(o:Order)=>{if(o.invoice){o.invoice.revisedAt=now;mail(o)}};
+ const revise=(o:Order)=>{if(o.invoice){o.invoice.revisedAt=now}};
  const before=structuredClone(s.orders.find(x=>x.id===c.id)||s.payments.find(x=>x.id===c.id)||s.farmers.find(x=>x.id===c.id)||null);
  switch(c.action){
- case 'farmer.create':{check(u.role!=='Ops','Access restricted');const v=farmer.parse(d),old=s.farmers.find(f=>f.mobile===v.mobile);if(old)return old.id;s.farmers.push({...v,id,by:u.id});break}
+ case 'farmer.create':{check(u.role!=='Ops','Access restricted');const v=farmer.parse(d),old=s.farmers.find(f=>f.mobile===v.mobile);check(!old,old&&u.role==='Sales'&&old.by!==u.id?'This mobile number is already registered. Ask Ops or Admin for help.':`This mobile number is already registered to ${old?.name}`);s.farmers.push({...v,id,by:u.id});break}
  case 'farmer.edit':{const f=s.farmers.find(x=>x.id===c.id);check(f&&(u.role!=='Sales'||f.by===u.id),'Access restricted');const v=farmer.parse(d);check(!s.farmers.some(x=>x.mobile===v.mobile&&x.id!==f.id),'Mobile already registered');Object.assign(f,v);break}
- case 'order.create':{check(u.role!=='Ops','Access restricted');check(c.key,'Request key required');const old=s.orders.find(o=>o.key===c.key);if(old){check(old.by===u.id,'Request key already used');return old.id}const v=z.object({farmerId:required,kg:qty,date,remarks:text.default('')}).parse(d);const f=s.farmers.find(x=>x.id===v.farmerId);check(f,'Farmer not found');check(s.settings.price>0,'Set a price first');check(v.kg>=s.settings.minKg&&v.kg<=s.settings.maxKg,'Quantity outside limits');s.orders.push({...v,id,number:`${s.settings.orderPrefix}-${String(s.orders.length+1).padStart(5,'0')}`,farmerName:f.name,by:u.id,requestedKg:v.kg,requestedDate:v.date,rate:s.settings.price,gst:s.settings.gst,total:bill(v.kg,s.settings.price,s.settings.gst),received:0,status:'Requested',key:c.key,token:'',vehicle:'',vehicleType:'',driver:'',driverMobile:''});break}
+ case 'order.create':{check(u.role!=='Ops','Access restricted');check(c.key,'Request key required');const old=s.orders.find(o=>o.key===c.key);if(old){check(old.by===u.id,'Request key already used');return old.id}const v=z.object({farmerId:required,kg:qty,date,remarks:text.default('')}).parse(d);const f=s.farmers.find(x=>x.id===v.farmerId);check(f&&(u.role!=='Sales'||f.by===u.id),'Farmer not found');check(s.settings.price>0,'Set a price first');check(v.kg>=s.settings.minKg&&v.kg<=s.settings.maxKg,'Quantity outside limits');s.orders.push({...v,id,number:`${s.settings.orderPrefix}-${String(s.orders.length+1).padStart(5,'0')}`,farmerName:f.name,by:u.id,requestedKg:v.kg,requestedDate:v.date,rate:s.settings.price,gst:s.settings.gst,total:bill(v.kg,s.settings.price,s.settings.gst),received:0,status:'Requested',key:c.key,token:'',vehicle:'',vehicleType:'',driver:'',driverMobile:''});break}
  case 'order.edit':{ops();const o=order();check(['Requested','Approved'].includes(o.status)||(o.status==='Picked up'&&u.role==='Admin'),'Cannot edit closed order');const v=z.object({kg:qty,date,remarks:text.default('')}).parse(d);check(v.kg>=s.settings.minKg&&v.kg<=s.settings.maxKg,'Quantity outside limits');Object.assign(o,v,{total:bill(v.kg,o.rate,o.gst)});revise(o);break}
  case 'order.vehicle':{const o=order();check(['Requested','Approved'].includes(o.status),'Order closed');Object.assign(o,z.object({vehicle:text,vehicleType:text,driver:text,driverMobile:z.union([phone,z.literal('')])}).parse(d));break}
- case 'order.approve':{ops();const o=order();check(o.status==='Requested','Order already reviewed');o.status='Approved';do{o.token=crypto.randomUUID().replaceAll('-','').slice(0,10).toUpperCase()}while(s.orders.some(x=>x!==o&&x.token===o.token));break}
+ case 'order.approve':{ops();const o=order();check(o.status==='Requested','Order already reviewed');if(Object.keys(d).length){const v=z.object({kg:qty,date,remarks:text.default('')}).parse(d);check(v.kg>=s.settings.minKg&&v.kg<=s.settings.maxKg,'Quantity outside limits');Object.assign(o,v,{total:bill(v.kg,o.rate,o.gst)})}o.status='Approved';issueToken(s,o);break}
+ case 'order.token.rotate':{ops();const o=order();check(o.status==='Approved','Only approved passes can be replaced');issueToken(s,o);break}
+ case 'order.token.revoke':{ops();const o=order();check(o.status==='Approved','Only approved passes can be revoked');o.token='';break}
  case 'order.reject':{ops();const o=order();check(o.status==='Requested','Order already reviewed');o.reason=required.parse(d.reason);o.status='Rejected';break}
  case 'order.cancel':{const o=order();check(o.status==='Requested'||(o.status==='Approved'&&u.role!=='Sales'),'Cannot cancel');o.reason=required.parse(d.reason);o.cancelledBy=u.id;o.status='Cancelled';break}
- case 'order.pickup':{ops();const o=order();check(o.status==='Approved','Only approved orders can be released');o.loadedKg=qty.parse(d.loadedKg);o.photo=text.parse(d.photo||'');if(due(o)>0)o.reason=required.parse(d.reason);o.status='Picked up';o.pickedAt=now;o.invoice={number:`${s.settings.invoicePrefix}-${String(s.orders.filter(x=>x.invoice).length+1).padStart(5,'0')}`,business:structuredClone(s.settings)};mail(o);break}
- case 'payment.create':{ops();check(c.key,'Request key required');const old=s.payments.find(p=>p.key===c.key);if(old)return old.id;const o=order();check(['Requested','Approved','Picked up'].includes(o.status),'Order closed');const v=z.object({amount:z.number().int().positive().max(Number.MAX_SAFE_INTEGER),mode:z.enum(['Cash','UPI','Bank']),reference:text.default(''),note:text.default(''),photo:text.default('')}).parse(d);check(v.amount<=due(o),'Payment exceeds balance');check(v.mode!=='UPI'||v.photo,'UPI photo required');id=crypto.randomUUID();s.payments.push({...v,id,orderId:o.id,by:u.id,at:now,key:c.key});o.received+=v.amount;revise(o);break}
- case 'payment.edit':{ops();const p=s.payments.find(x=>x.id===c.id);check(p&&!p.reverses,'Payment not found');const v=z.object({mode:z.enum(['Cash','UPI','Bank']),reference:text,note:text}).parse(d);check(v.mode!=='UPI'||p.photo,'UPI photo required');Object.assign(p,v);revise(s.orders.find(o=>o.id===p.orderId)!);break}
+ case 'order.pickup':{ops();const o=order();check(o.status==='Approved','Only approved orders can be released');const loadedKg=z.coerce.number().positive('Enter a positive loaded weight').max(1000000).parse(d.loadedKg);const reason=due(o)>0?required.parse(d.reason):text.parse(d.reason||'');const variance=pickupVariance(o,loadedKg,s.settings.pickupTolerancePct??2);const varianceReason=variance?required.parse(d.varianceReason):'';check(!variance||(u.role==='Admin'&&d.varianceOverride===true),'Weight variance requires an Admin override and reason');Object.assign(o,{loadedKg,photo:'',reason,varianceReason,varianceApprovedBy:variance?u.id:undefined});o.status='Picked up';o.pickedAt=now;o.invoice={number:`${s.settings.invoicePrefix}-${String(s.orders.filter(x=>x.invoice).length+1).padStart(5,'0')}`,business:structuredClone(s.settings)};break}
+ case 'payment.create':{ops();check(c.key,'Request key required');const old=s.payments.find(p=>p.key===c.key);if(old){check(old.by===u.id,'Request key already used');return old.id}const o=order();check(['Approved','Picked up'].includes(o.status),'Order must be approved before payment');const v=z.object({amount:z.number().int().positive().max(Number.MAX_SAFE_INTEGER),mode:z.enum(['Cash','UPI','Bank']),reference:text.default(''),note:text.default('')}).parse(d);check(v.amount<=due(o),'Payment exceeds balance');check(v.mode==='Cash'||v.reference,'Reference required for UPI and Bank payments');id=crypto.randomUUID();s.payments.push({...v,photo:'',id,orderId:o.id,by:u.id,at:now,key:c.key});o.received+=v.amount;revise(o);break}
+ case 'payment.edit':{ops();const p=s.payments.find(x=>x.id===c.id);check(p&&!p.reverses,'Payment not found');const v=z.object({mode:z.enum(['Cash','UPI','Bank']),reference:text,note:text}).parse(d);check(v.mode==='Cash'||v.reference,'Reference required for UPI and Bank payments');Object.assign(p,v);revise(s.orders.find(o=>o.id===p.orderId)!);break}
  case 'payment.reverse':{ops();const p=s.payments.find(x=>x.id===c.id);check(p&&p.amount>0&&!s.payments.some(x=>x.reverses===p.id),'Already reversed');const o=s.orders.find(x=>x.id===p.orderId)!;id=crypto.randomUUID();s.payments.push({...p,id,amount:-p.amount,reverses:p.id,note:required.parse(d.reason),by:u.id,at:now,key:c.key||id});o.received-=p.amount;revise(o);break}
  case 'price.set':{ops();s.settings.price=z.number().int().nonnegative().parse(d.price);s.prices.push({price:s.settings.price,by:u.id,at:now});break}
- case 'settings.save':{admin();const v=z.object({name:required,legalName:required,address:text,phone:text,email:text,gstin:text,pan:text,logo:text,bank:text,upi:text,paymentNote:text,price:z.number().int().nonnegative(),gst:z.number().min(0).max(100),minKg:qty,maxKg:qty,orderPrefix:required,invoicePrefix:required,recipients:text}).parse(d);check(v.minKg<=v.maxKg,'Invalid quantity limits');if(v.price!==s.settings.price)s.prices.push({price:v.price,by:u.id,at:now});s.settings=v;break}
- case 'user.create':{admin();z.string().min(10,'Password must have at least 10 characters').parse(d.password);const v=z.object({name:required,mobile:phone,role:z.enum(['Sales','Ops','Admin'])}).parse(d);check(!s.users.some(x=>x.mobile===v.mobile),'Login exists');s.users.push({...v,id,active:true});break}
- case 'user.toggle':{admin();const target=s.users.find(x=>x.id===c.id);check(target,'User not found');check(!(target.active&&target.role==='Admin'&&s.users.filter(x=>x.active&&x.role==='Admin').length===1),'Cannot disable last Admin');target.active=!target.active;break}
- case 'user.reset':admin();z.string().min(10,'Password must have at least 10 characters').parse(d.password);check(s.users.some(x=>x.id===c.id),'User not found');break;
- case 'invoice.resend':{ops();const o=order();check(o.invoice,'Invoice not issued');mail(o);break}
+ case 'settings.save':{admin();const v=z.object({name:required,legalName:required,address:text,phone:text,email:text,gstin:text,pan:text,logo:text,bank:text,upi:text,paymentNote:text,price:z.number().int().nonnegative(),gst:z.number().min(0).max(100),minKg:qty,maxKg:qty,pickupTolerancePct:z.coerce.number().min(0).max(100).default(2),orderPrefix:required,invoicePrefix:required,recipients:text.default('')}).parse(d);check(v.minKg<=v.maxKg,'Invalid quantity limits');if(v.price!==s.settings.price)s.prices.push({price:v.price,by:u.id,at:now});s.settings=v;break}
+ case 'user.create':{admin();const v=z.object({name:required,mobile:phone,role:z.enum(['Sales','Ops','Admin'])}).parse(d);check(!s.users.some(x=>x.mobile===v.mobile),'Login exists');s.users.push({...v,id,active:true,tokenVersion:0});break}
+ case 'user.toggle':{admin();const target=s.users.find(x=>x.id===c.id);check(target,'User not found');check(!(target.active&&target.role==='Admin'&&s.users.filter(x=>x.active&&x.role==='Admin').length===1),'Cannot disable last Admin');target.active=!target.active;target.tokenVersion=(target.tokenVersion||0)+1;break}
+ case 'user.reset':{admin();const target=s.users.find(x=>x.id===c.id);check(target,'User not found');target.tokenVersion=(target.tokenVersion||0)+1;break}
  default:throw Error('Unknown action');
  }
 function redactAudit(value:unknown):unknown {

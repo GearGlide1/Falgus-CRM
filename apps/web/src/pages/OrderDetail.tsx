@@ -1,3 +1,5 @@
+import { Form } from '../components/Form';
+import { humanizeError } from '../../../../packages/shared/src/index';
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
@@ -8,8 +10,6 @@ import {
   Truck,
   FileText,
   Share2,
-  Mail,
-  Upload,
   Pencil,
   RotateCcw,
 } from 'lucide-react';
@@ -21,12 +21,13 @@ import {
   type User,
   type Command,
   type Payment,
+  type Settings,
+  pickupVariance,
+  tokenWindow,
 } from '../../../../packages/shared/src/index';
-import { demo } from '../api';
 import { t } from '../i18n';
 import {
   buildWhatsappOrderLink,
-  compressImageToDataUrl,
   formatDateShort,
   formatIST,
 } from '../utils/format';
@@ -34,12 +35,29 @@ import {
   Banner,
   Card,
   PageHeader,
-  PhotoViewer,
   RelativeTime,
   SegmentedControl,
   Sheet,
   StatusChip,
 } from '../components/ui';
+import { useUnsavedGuard } from '../hooks/useUnsavedGuard';
+import { DatePicker } from '../components/DatePicker';
+
+async function copyText(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const el = document.createElement('textarea');
+  el.value = text;
+  el.setAttribute('readonly', '');
+  el.style.position = 'fixed';
+  el.style.opacity = '0';
+  document.body.appendChild(el);
+  el.select();
+  document.execCommand('copy');
+  el.remove();
+}
 
 export function OrderDetailPage({
   o,
@@ -52,13 +70,30 @@ export function OrderDetailPage({
   user: User;
   run: (c: Command, destination?: string) => Promise<string | undefined>;
 }) {
-  const [viewerSrc, setViewerSrc] = useState<string | null>(null);
   const [pickupOpen, setPickupOpen] = useState(false);
   const [vehicleOpen, setVehicleOpen] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
+  const [rejectOpen, setRejectOpen] = useState(false);
   const [editPayment, setEditPayment] = useState<Payment | null>(null);
   const [reversePayment, setReversePayment] = useState<Payment | null>(null);
-  const [pickupPhoto, setPickupPhoto] = useState('');
+  const [loadedKg, setLoadedKg] = useState(String(o.kg));
+  const [copied, setCopied] = useState(false);
+
+  // Approved values form state (opened by default for every order)
+  const [approvedKg, setApprovedKg] = useState(String(o.kg));
+  const [approvedDate, setApprovedDate] = useState(o.date);
+  const [approvedRemarks, setApprovedRemarks] = useState(o.remarks);
+
+  const canEditApproved =
+    user.role !== 'Sales' &&
+    (['Requested', 'Approved'].includes(o.status) ||
+      (o.status === 'Picked up' && user.role === 'Admin'));
+  const isDirtyApproved =
+    canEditApproved &&
+    (approvedDate !== o.date || Number(approvedKg) !== o.kg || approvedRemarks !== o.remarks);
+  useUnsavedGuard(isDirtyApproved);
+
+  const variance = pickupVariance(o, Number(loadedKg), s.settings.pickupTolerancePct ?? 2);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -66,14 +101,41 @@ export function OrderDetailPage({
   const remaining = due(o);
   const qtyChanged = o.requestedKg !== o.kg;
   const dateChanged = o.requestedDate !== o.date;
+  const canShareWhatsapp = ['Approved', 'Picked up'].includes(o.status);
+  const activityDates = new Set(s.orders.map((x) => x.date));
 
-  async function handlePickupPhoto(file?: File) {
-    if (!file) return;
+  async function handleApprovedValuesSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const submitterValue = (e.nativeEvent as SubmitEvent).submitter?.getAttribute('value');
+    const approve = submitterValue === 'approve';
+    const kgNum = Number(approvedKg);
+    setBusy(true);
     setError('');
     try {
-      setPickupPhoto(await compressImageToDataUrl(file));
-    } catch (e) {
-      setError((e as Error).message);
+      await run({
+        action: approve ? 'order.approve' : 'order.edit',
+        id: o.id,
+        data: { kg: kgNum, date: approvedDate, remarks: approvedRemarks },
+      });
+    } catch (err) {
+      setError(humanizeError(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRejectSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const reason = String(new FormData(e.currentTarget).get('reason') || '');
+    setBusy(true);
+    setError('');
+    try {
+      await run({ action: 'order.reject', id: o.id, data: { reason } });
+      setRejectOpen(false);
+    } catch (err) {
+      setError(humanizeError(err));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -89,13 +151,13 @@ export function OrderDetailPage({
         data: {
           loadedKg: Number(d.loadedKg),
           reason: String(d.reason || ''),
-          photo: pickupPhoto,
+          varianceReason: String(d.varianceReason || ''),
+          varianceOverride: d.varianceOverride === 'on',
         },
       });
-      setPickupPhoto('');
       setPickupOpen(false);
     } catch (err) {
-      setError((err as Error).message);
+      setError(humanizeError(err));
     } finally {
       setBusy(false);
     }
@@ -110,7 +172,7 @@ export function OrderDetailPage({
       await run({ action: 'order.vehicle', id: o.id, data: d });
       setVehicleOpen(false);
     } catch (err) {
-      setError((err as Error).message);
+      setError(humanizeError(err));
     } finally {
       setBusy(false);
     }
@@ -125,7 +187,7 @@ export function OrderDetailPage({
       await run({ action: 'order.cancel', id: o.id, data: { reason } });
       setCancelOpen(false);
     } catch (err) {
-      setError((err as Error).message);
+      setError(humanizeError(err));
     } finally {
       setBusy(false);
     }
@@ -141,7 +203,7 @@ export function OrderDetailPage({
       await run({ action: 'payment.edit', id: editPayment.id, data: d });
       setEditPayment(null);
     } catch (err) {
-      setError((err as Error).message);
+      setError(humanizeError(err));
     } finally {
       setBusy(false);
     }
@@ -157,7 +219,7 @@ export function OrderDetailPage({
       await run({ action: 'payment.reverse', id: reversePayment.id, data: { reason } });
       setReversePayment(null);
     } catch (err) {
-      setError((err as Error).message);
+      setError(humanizeError(err));
     } finally {
       setBusy(false);
     }
@@ -171,15 +233,25 @@ export function OrderDetailPage({
       <PageHeader
         title={o.farmerName}
         backTo="/home"
-        badge={<StatusChip order={o} />}
-        action={<span className="chip tabular">{o.number}</span>}
+        meta={
+          <div className="order-header-meta">
+            <span className="order-header-number tabular">{o.number}</span>
+            <StatusChip order={o} />
+          </div>
+        }
       />
 
-      {error && (
-        <Banner tone="error" onDismiss={() => setError('')}>
-          {error}
-        </Banner>
-      )}
+      {error &&
+        !pickupOpen &&
+        !vehicleOpen &&
+        !cancelOpen &&
+        !rejectOpen &&
+        !editPayment &&
+        !reversePayment && (
+          <Banner tone="error" onDismiss={() => setError('')}>
+            {error}
+          </Banner>
+        )}
 
       <div className="detail-grid">
         {/* Left summary column */}
@@ -191,7 +263,25 @@ export function OrderDetailPage({
                   <div className="ticket-qr">
                     <QRCodeSVG value={o.token} size={156} />
                   </div>
-                  <div className="ticket-token">{o.token}</div>
+                  <div className="ticket-token">{o.token.match(/.{1,4}/g)?.join('-')}</div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await copyText(o.token);
+                        setCopied(true);
+                        setTimeout(() => setCopied(false), 2000);
+                      } catch {
+                        setError(t('Could not copy. Select the token and copy it.'));
+                      }
+                    }}
+                  >
+                    {t(copied ? 'Copied' : 'Copy token')}
+                  </button>
+                  <small>
+                    {t('Valid pickup window')}: {formatDateShort(tokenWindow(o.date).from)} –{' '}
+                    {formatDateShort(new Date(Date.parse(tokenWindow(o.date).until) - 1).toISOString())}
+                  </small>
                   <small>{t('Show this pass at the gate')}</small>
                 </div>
               )}
@@ -210,58 +300,107 @@ export function OrderDetailPage({
                   style={{ borderTop: '1px solid var(--border)', paddingTop: 12, marginTop: 6 }}
                 >
                   <span>{t('Balance due')}</span>
-                  <span className="money-due tabular">{money(remaining)}</span>
+                  <span className="money-due tabular">
+                    {['Cancelled', 'Rejected'].includes(o.status)
+                      ? t('Cancelled — nothing due')
+                      : o.status === 'Requested'
+                        ? t('Estimate — awaiting approval')
+                        : money(remaining)}
+                  </span>
                 </div>
               </div>
 
               <div className="action-stack">
-                {user.role !== 'Sales' && o.status === 'Requested' && (
-                  <Link className="btn primary" to={`/review/${o.id}`}>
-                    <Pencil size={16} />
-                    {t('Review order')}
-                  </Link>
+                {user.role !== 'Sales' && o.status === 'Approved' && (
+                  <div className="action-row">
+                    {(['order.token.rotate', 'order.token.revoke'] as const).map((action) => (
+                      <button
+                        key={action}
+                        type="button"
+                        disabled={busy || (action === 'order.token.revoke' && !o.token)}
+                        onClick={async () => {
+                          if (!window.confirm(t('This will invalidate the current gate pass. Continue?')))
+                            return;
+                          setBusy(true);
+                          try {
+                            await run({ action, id: o.id, data: {} });
+                          } catch (e) {
+                            setError(humanizeError(e));
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        {t(action === 'order.token.rotate' ? 'Replace gate pass' : 'Revoke gate pass')}
+                      </button>
+                    ))}
+                  </div>
                 )}
+
+                {user.role !== 'Sales' && o.status === 'Requested' && (
+                  <button
+                    type="submit"
+                    form="approved-values-form"
+                    value="approve"
+                    className="btn primary"
+                    disabled={busy}
+                  >
+                    <Check size={16} />
+                    {busy ? t('Saving…') : t('Approve order')}
+                  </button>
+                )}
+
                 {user.role !== 'Sales' &&
                   remaining > 0 &&
-                  ['Requested', 'Approved', 'Picked up'].includes(o.status) && (
+                  ['Approved', 'Picked up'].includes(o.status) && (
                     <Link className="btn primary" to={`/pay/${o.id}`}>
                       <Wallet size={16} />
                       {t('Record payment')}
                     </Link>
                   )}
+
                 {user.role !== 'Sales' && o.status === 'Approved' && (
                   <button type="button" className="btn" onClick={() => setPickupOpen(true)}>
                     <Truck size={16} />
                     {t('Mark picked up')}
                   </button>
                 )}
+
                 {o.invoice && (
                   <Link className="btn" to={`/invoice/${o.id}`}>
                     <FileText size={16} />
                     {t('View invoice')}
                   </Link>
                 )}
-                <a
-                  className="btn"
-                  target="_blank"
-                  rel="noreferrer"
-                  href={buildWhatsappOrderLink(
-                    o,
-                    !demo && o.invoice ? `${window.location.origin}/invoice/${o.id}` : undefined,
-                  )}
-                >
-                  <Share2 size={16} />
-                  {t('Share on WhatsApp')}
-                </a>
-                {user.role !== 'Sales' && o.invoice && (
-                  <button
-                    type="button"
-                    className="btn-ghost"
-                    onClick={() => run({ action: 'invoice.resend', id: o.id, data: {} })}
+
+                {canShareWhatsapp && (
+                  <a
+                    className="btn"
+                    target="_blank"
+                    rel="noreferrer"
+                    href={buildWhatsappOrderLink(
+                      o,
+                      o.invoice ? `${window.location.origin}/invoice/${o.id}` : undefined,
+                      s.farmers.find((f) => f.id === o.farmerId)?.mobile,
+                    )}
                   >
-                    <Mail size={16} />
-                    {t('Resend email')} {demo ? `(${t('DEMO')})` : ''}
-                  </button>
+                    <Share2 size={16} />
+                    {t('Share on WhatsApp')}
+                  </a>
+                )}
+
+                {canCancel && (
+                  <div className="detail-danger-zone">
+                    <button
+                      type="button"
+                      className="btn-danger"
+                      style={{ width: '100%' }}
+                      onClick={() => setCancelOpen(true)}
+                    >
+                      <X size={16} />
+                      {t('Cancel order')}
+                    </button>
+                  </div>
                 )}
               </div>
             </div>
@@ -270,15 +409,90 @@ export function OrderDetailPage({
 
         {/* Right details column */}
         <div className="detail-col">
+          {/* Approved values form — opened by default for every order */}
+          <Card>
+            <Form id="approved-values-form" onSubmit={handleApprovedValuesSubmit} className="form-stack">
+              <h2>{t('Approved values')}</h2>
+              <div className="form-grid">
+                <div className="field">
+                  <label htmlFor="ord-approved-kg">{t('Approved quantity (kg)')}</label>
+                  <input
+                    id="ord-approved-kg"
+                    name="kg"
+                    type="number"
+                    inputMode="decimal"
+                    step="1"
+                    min={s.settings.minKg}
+                    max={s.settings.maxKg}
+                    value={approvedKg}
+                    onChange={(e) => setApprovedKg(e.target.value)}
+                    disabled={!canEditApproved}
+                    required
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="ord-approved-date">{t('Pickup date')}</label>
+                  <DatePicker
+                    id="ord-approved-date"
+                    name="date"
+                    value={approvedDate}
+                    onChange={setApprovedDate}
+                    activityDates={activityDates}
+                    disabled={!canEditApproved}
+                    required
+                  />
+                </div>
+              </div>
+              <div className="field">
+                <label htmlFor="ord-approved-remarks">{t('Remarks')}</label>
+                <input
+                  id="ord-approved-remarks"
+                  name="remarks"
+                  value={approvedRemarks}
+                  onChange={(e) => setApprovedRemarks(e.target.value)}
+                  disabled={!canEditApproved}
+                />
+              </div>
+              {canEditApproved && (
+                <>
+                  <button type="submit" value="save" disabled={busy}>
+                    {busy ? t('Saving…') : t('Save details')}
+                  </button>
+                  <small>
+                    {t('Whole kilograms within settings limits')}: {s.settings.minKg}–{s.settings.maxKg} kg
+                  </small>
+                </>
+              )}
+              {user.role !== 'Sales' && o.status === 'Requested' && (
+                <div className="review-actions">
+                  <div className="review-actions-main" style={{ marginLeft: 'auto' }}>
+                    <button
+                      type="button"
+                      className="btn-danger"
+                      disabled={busy}
+                      onClick={() => setRejectOpen(true)}
+                    >
+                      <X size={16} />
+                      {t('Reject order')}
+                    </button>
+                    <button
+                      type="submit"
+                      value="approve"
+                      className="primary"
+                      disabled={busy}
+                    >
+                      <Check size={16} />
+                      {busy ? t('Saving…') : t('Approve order')}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </Form>
+          </Card>
+
           <Card>
             <div className="card-head">
               <h2>{t('Order details')}</h2>
-              {user.role !== 'Sales' && ['Requested', 'Approved'].includes(o.status) && (
-                <Link to={`/review/${o.id}`} className="btn btn-sm">
-                  <Pencil size={14} />
-                  {t('Review order')}
-                </Link>
-              )}
             </div>
             <div className="kv-grid">
               <div className="kv-item">
@@ -295,9 +509,11 @@ export function OrderDetailPage({
               </div>
               <div className="kv-item">
                 <span className="kv-label">{t('Rate locked')}</span>
-                <span className="kv-val tabular">
-                  {money(o.rate)} / kg · GST {o.gst}%
-                </span>
+                <span className="kv-val tabular">{money(o.rate)} / kg</span>
+              </div>
+              <div className="kv-item">
+                <span className="kv-label">GST</span>
+                <span className="kv-val">{o.gst}%</span>
               </div>
               <div className="kv-item">
                 <span className="kv-label">{t('Original request')}</span>
@@ -313,8 +529,16 @@ export function OrderDetailPage({
               )}
               {o.reason && (
                 <div className="kv-item" style={{ gridColumn: '1 / -1' }}>
-                  <span className="kv-label">{t('Note')}</span>
+                  <span className="kv-label">{t('Reason')}</span>
                   <span className="kv-val">{o.reason}</span>
+                </div>
+              )}
+              {o.status === 'Cancelled' && o.cancelledBy && (
+                <div className="kv-item">
+                  <span className="kv-label">{t('Cancelled by')}</span>
+                  <span className="kv-val">
+                    {s.users.find((u) => u.id === o.cancelledBy)?.name || t('Unknown user')}
+                  </span>
                 </div>
               )}
             </div>
@@ -326,7 +550,7 @@ export function OrderDetailPage({
               {['Requested', 'Approved'].includes(o.status) && (
                 <button type="button" className="btn-sm" onClick={() => setVehicleOpen(true)}>
                   <Pencil size={14} />
-                  {t('Assign vehicle')}
+                  {t('Add vehicle details')}
                 </button>
               )}
             </div>
@@ -354,7 +578,7 @@ export function OrderDetailPage({
             )}
           </Card>
 
-          {(o.pickedAt || o.photo || o.loadedKg) && (
+          {(o.pickedAt || o.loadedKg) && (
             <Card>
               <div className="card-head">
                 <h2>{t('Pickup details')}</h2>
@@ -362,7 +586,9 @@ export function OrderDetailPage({
               <div className="kv-grid">
                 <div className="kv-item">
                   <span className="kv-label">{t('Loaded weight (kg)')}</span>
-                  <span className="kv-val tabular">{o.loadedKg ? `${o.loadedKg} kg` : '—'}</span>
+                  <span className="kv-val tabular">
+                    {o.loadedKg ? `${o.loadedKg.toLocaleString('en-IN')} kg` : '—'}
+                  </span>
                 </div>
                 <div className="kv-item">
                   <span className="kv-label">{t('Picked up')}</span>
@@ -371,16 +597,6 @@ export function OrderDetailPage({
                   </span>
                 </div>
               </div>
-              {o.photo && (
-                <div style={{ marginTop: 14 }}>
-                  <img
-                    className="photo-thumb"
-                    src={o.photo}
-                    alt={t('Pickup details')}
-                    onClick={() => setViewerSrc(o.photo!)}
-                  />
-                </div>
-              )}
             </Card>
           )}
 
@@ -389,41 +605,22 @@ export function OrderDetailPage({
               <h2>{t('Payment history')}</h2>
             </div>
             {payments.length ? (
-              <div className="form-stack">
+              <div className="payment-history-list">
                 {payments.map((p) => (
-                  <div
-                    key={p.id}
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 8,
-                      paddingBottom: 14,
-                      borderBottom: '1px solid var(--border)',
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
-                      <div>
-                        <strong
-                          className="tabular"
-                          style={{ color: p.amount < 0 ? 'var(--danger)' : 'var(--text)' }}
-                        >
-                          {money(p.amount)} · {t(p.mode)}
-                        </strong>
-                        <small style={{ display: 'block' }}>
-                          {formatIST(p.at)}
-                          {p.reference ? ` · ${p.reference}` : ''}
-                          {p.reverses ? ` · ${t('Reversal')}` : ''}
-                        </small>
-                        {p.note && <p style={{ marginTop: 4 }}>{p.note}</p>}
-                      </div>
-                      {p.photo && (
-                        <img
-                          className="photo-thumb"
-                          src={p.photo}
-                          alt={t('Payment photo')}
-                          onClick={() => setViewerSrc(p.photo)}
-                        />
-                      )}
+                  <div key={p.id} className="payment-history-item">
+                    <div>
+                      <strong
+                        className="tabular"
+                        style={{ color: p.amount < 0 ? 'var(--danger)' : 'var(--text)' }}
+                      >
+                        {money(p.amount)} · {t(p.mode)}
+                      </strong>
+                      <small style={{ display: 'block' }}>
+                        {formatIST(p.at)}
+                        {p.reference ? ` · ${p.reference}` : ''}
+                        {p.reverses ? ` · ${t('Reversal')}` : ''}
+                      </small>
+                      {p.note && <p style={{ marginTop: 4 }}>{p.note}</p>}
                     </div>
                     {user.role !== 'Sales' &&
                       p.amount > 0 &&
@@ -450,25 +647,12 @@ export function OrderDetailPage({
               <p>{t('No payments recorded yet.')}</p>
             )}
           </Card>
-
-          {canCancel && (
-            <Card>
-              <button
-                type="button"
-                className="btn-danger"
-                onClick={() => setCancelOpen(true)}
-              >
-                <X size={16} />
-                {t('Cancel order')}
-              </button>
-            </Card>
-          )}
         </div>
       </div>
 
-      {/* Focused Pickup Sheet */}
+      {/* Focused Pickup Sheet (no photo/screenshot upload) */}
       <Sheet open={pickupOpen} title={t('Mark picked up')} onClose={() => setPickupOpen(false)}>
-        <form onSubmit={handlePickupSubmit} className="form-stack">
+        <Form onSubmit={handlePickupSubmit} className="form-stack">
           <div className="field">
             <label htmlFor="pickup-kg">{t('Loaded weight (kg)')}</label>
             <input
@@ -477,46 +661,65 @@ export function OrderDetailPage({
               type="number"
               inputMode="decimal"
               step="0.001"
-              defaultValue={o.kg}
+              value={loadedKg}
+              onChange={(e) => setLoadedKg(e.target.value)}
+              min="0.001"
               required
             />
           </div>
+          <p>
+            {t('Billed quantity')}: {o.kg} kg · {money(o.total)}
+          </p>
+          {variance && (
+            <Banner tone="warn">
+              {t('Loaded weight differs from approved quantity')}: {Number(loadedKg) - o.kg} kg (
+              {(((Number(loadedKg) - o.kg) / o.kg) * 100).toFixed(1)}%). {t('Admin override required.')}
+            </Banner>
+          )}
+          {variance && (
+            <div className="field">
+              <label htmlFor="variance-reason">{t('Weight variance reason')}</label>
+              <input id="variance-reason" name="varianceReason" required />
+              {user.role === 'Admin' && (
+                <label>
+                  <input type="checkbox" name="varianceOverride" required />{' '}
+                  {t('Approve weight variance')}
+                </label>
+              )}
+            </div>
+          )}
+          {error && <Banner tone="error">{error}</Banner>}
           {remaining > 0 && (
             <div className="field">
               <label htmlFor="pickup-reason">{t('Reason for credit release')}</label>
               <input id="pickup-reason" name="reason" required />
             </div>
           )}
-          <div className="field">
-            <label htmlFor="pickup-photo">{t('Vehicle photo (optional)')}</label>
-            <div className="file-drop">
-              <Upload size={18} />
-              <input
-                id="pickup-photo"
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onChange={(e) => handlePickupPhoto(e.target.files?.[0])}
-              />
-            </div>
-            {pickupPhoto && (
-              <img src={pickupPhoto} className="photo-preview" alt={t('Photo preview')} />
-            )}
-          </div>
-          <button type="submit" className="primary" disabled={busy}>
+          <button type="submit" className="primary" disabled={busy || (variance && user.role !== 'Admin')}>
             <Check size={16} />
             {busy ? t('Saving…') : t('Confirm pickup')}
           </button>
-        </form>
+        </Form>
+      </Sheet>
+
+      {/* Reject Order Sheet */}
+      <Sheet open={rejectOpen} title={t('Reject order')} onClose={() => setRejectOpen(false)}>
+        <Form onSubmit={handleRejectSubmit} className="form-stack">
+          {error && <Banner tone="error">{error}</Banner>}
+          <div className="field">
+            <label htmlFor="reject-reason">{t('Rejection reason')}</label>
+            <input id="reject-reason" name="reason" required />
+          </div>
+          <button type="submit" className="btn-danger" disabled={busy}>
+            {busy ? t('Saving…') : t('Confirm rejection')}
+          </button>
+        </Form>
       </Sheet>
 
       {/* Vehicle Sheet */}
-      <Sheet
-        open={vehicleOpen}
-        title={t('Vehicle and driver')}
-        onClose={() => setVehicleOpen(false)}
-      >
-        <form onSubmit={handleVehicleSubmit} className="form-stack">
+      <Sheet open={vehicleOpen} title={t('Vehicle and driver')} onClose={() => setVehicleOpen(false)}>
+        <Form onSubmit={handleVehicleSubmit} className="form-stack">
+          {error && <Banner tone="error">{error}</Banner>}
           {(['vehicle', 'vehicleType', 'driver', 'driverMobile'] as const).map((k) => (
             <div className="field" key={k}>
               <label htmlFor={`veh-${k}`}>{t(k)}</label>
@@ -532,12 +735,13 @@ export function OrderDetailPage({
           <button type="submit" className="primary" disabled={busy}>
             {busy ? t('Saving…') : t('Save')}
           </button>
-        </form>
+        </Form>
       </Sheet>
 
       {/* Cancel Order Sheet */}
       <Sheet open={cancelOpen} title={t('Cancel order')} onClose={() => setCancelOpen(false)}>
-        <form onSubmit={handleCancelSubmit} className="form-stack">
+        <Form onSubmit={handleCancelSubmit} className="form-stack">
+          {error && <Banner tone="error">{error}</Banner>}
           {o.received > 0 && (
             <Banner tone="warn">
               {t('Money has been received. Cancelling does not issue a refund.')}
@@ -550,17 +754,14 @@ export function OrderDetailPage({
           <button type="submit" className="btn-danger" disabled={busy}>
             {busy ? t('Saving…') : t('Confirm cancellation')}
           </button>
-        </form>
+        </Form>
       </Sheet>
 
       {/* Edit Payment Sheet */}
-      <Sheet
-        open={Boolean(editPayment)}
-        title={t('Edit payment')}
-        onClose={() => setEditPayment(null)}
-      >
+      <Sheet open={Boolean(editPayment)} title={t('Edit payment')} onClose={() => setEditPayment(null)}>
         {editPayment && (
-          <form onSubmit={handleEditPayment} className="form-stack">
+          <Form onSubmit={handleEditPayment} className="form-stack">
+            {error && <Banner tone="error">{error}</Banner>}
             <div className="field">
               <label htmlFor="ep-mode">{t('Mode')}</label>
               <select id="ep-mode" name="mode" defaultValue={editPayment.mode}>
@@ -580,7 +781,7 @@ export function OrderDetailPage({
             <button type="submit" className="primary" disabled={busy}>
               {busy ? t('Saving…') : t('Save')}
             </button>
-          </form>
+          </Form>
         )}
       </Sheet>
 
@@ -591,7 +792,8 @@ export function OrderDetailPage({
         onClose={() => setReversePayment(null)}
       >
         {reversePayment && (
-          <form onSubmit={handleReversePayment} className="form-stack">
+          <Form onSubmit={handleReversePayment} className="form-stack">
+            {error && <Banner tone="error">{error}</Banner>}
             <p>
               <strong className="tabular">{money(reversePayment.amount)}</strong> ·{' '}
               {t(reversePayment.mode)}
@@ -603,11 +805,9 @@ export function OrderDetailPage({
             <button type="submit" className="btn-danger" disabled={busy}>
               {busy ? t('Saving…') : t('Confirm reversal')}
             </button>
-          </form>
+          </Form>
         )}
       </Sheet>
-
-      <PhotoViewer src={viewerSrc} onClose={() => setViewerSrc(null)} />
     </>
   );
 }
@@ -615,39 +815,39 @@ export function OrderDetailPage({
 export function ReviewOrderPage({
   o,
   run,
+  activityDates,
+  settings,
 }: {
   o: Order;
   run: (c: Command, destination?: string) => Promise<string | undefined>;
+  activityDates?: Set<string>;
+  settings: Settings;
 }) {
   const [rejectOpen, setRejectOpen] = useState(false);
+  const [reviewDate, setReviewDate] = useState(o.date);
+  const [reviewKg, setReviewKg] = useState(String(o.kg));
+  const [remarks, setRemarks] = useState(o.remarks);
+  useUnsavedGuard(reviewDate !== o.date || Number(reviewKg) !== o.kg || remarks !== o.remarks);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
   async function handleSave(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const d = Object.fromEntries(new FormData(e.currentTarget));
+    const approve = (e.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'approve';
     setBusy(true);
     setError('');
     try {
-      await run({
-        action: 'order.edit',
-        id: o.id,
-        data: { kg: Number(d.kg), date: d.date, remarks: d.remarks || '' },
-      });
+      await run(
+        {
+          action: approve ? 'order.approve' : 'order.edit',
+          id: o.id,
+          data: { kg: Number(d.kg), date: reviewDate || d.date, remarks: d.remarks || '' },
+        },
+        approve ? '/order/:id' : undefined,
+      );
     } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleApprove() {
-    setBusy(true);
-    setError('');
-    try {
-      await run({ action: 'order.approve', id: o.id, data: {} }, '/order/:id');
-    } catch (err) {
-      setError((err as Error).message);
+      setError(humanizeError(err));
     } finally {
       setBusy(false);
     }
@@ -662,7 +862,7 @@ export function ReviewOrderPage({
       await run({ action: 'order.reject', id: o.id, data: { reason } }, '/order/:id');
       setRejectOpen(false);
     } catch (err) {
-      setError((err as Error).message);
+      setError(humanizeError(err));
     } finally {
       setBusy(false);
     }
@@ -670,7 +870,18 @@ export function ReviewOrderPage({
 
   return (
     <>
-      <PageHeader title={t('Review order')} backTo={`/order/${o.id}`} badge={<StatusChip order={o} />} />
+      <PageHeader
+        title={t('Approve order')}
+        backTo={`/order/${o.id}`}
+        meta={
+          <div className="order-header-meta">
+            <span className="order-header-number tabular">
+              {o.number} · {o.farmerName}
+            </span>
+            <StatusChip order={o} />
+          </div>
+        }
+      />
       {error && (
         <Banner tone="error" onDismiss={() => setError('')}>
           {error}
@@ -703,7 +914,7 @@ export function ReviewOrderPage({
         </Card>
 
         <Card>
-          <form onSubmit={handleSave} className="form-stack">
+          <Form id="review-form" onSubmit={handleSave} className="form-stack">
             <h2>{t('Approved values')}</h2>
             <div className="form-grid">
               <div className="field">
@@ -713,53 +924,66 @@ export function ReviewOrderPage({
                   name="kg"
                   type="number"
                   inputMode="decimal"
-                  step="0.001"
-                  defaultValue={o.kg}
+                  step="1"
+                  min={settings.minKg}
+                  max={settings.maxKg}
+                  value={reviewKg}
+                  onChange={(e) => setReviewKg(e.target.value)}
                   required
                 />
               </div>
               <div className="field">
                 <label htmlFor="rev-date">{t('Pickup date')}</label>
-                <input id="rev-date" name="date" type="date" defaultValue={o.date} required />
+                <DatePicker
+                  id="rev-date"
+                  name="date"
+                  value={reviewDate}
+                  onChange={setReviewDate}
+                  activityDates={activityDates}
+                  required
+                />
               </div>
             </div>
             <div className="field">
               <label htmlFor="rev-remarks">{t('Remarks')}</label>
-              <input id="rev-remarks" name="remarks" defaultValue={o.remarks} />
+              <input
+                id="rev-remarks"
+                name="remarks"
+                value={remarks}
+                onChange={(e) => setRemarks(e.target.value)}
+              />
             </div>
-            <div className="action-row">
-              <button type="submit" disabled={busy}>
-                {busy ? t('Saving…') : t('Save details')}
-              </button>
-              {o.status === 'Requested' && (
-                <>
-                  <button
-                    type="button"
-                    className="primary"
-                    disabled={busy}
-                    onClick={handleApprove}
-                  >
-                    <Check size={16} />
-                    {t('Approve order')}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-danger"
-                    disabled={busy}
-                    onClick={() => setRejectOpen(true)}
-                  >
-                    <X size={16} />
-                    {t('Reject order')}
-                  </button>
-                </>
-              )}
-            </div>
-          </form>
+            <button type="submit" disabled={busy}>
+              {busy ? t('Saving…') : t('Save details')}
+            </button>
+            <small>
+              {t('Whole kilograms within settings limits')}: {settings.minKg}–{settings.maxKg} kg
+            </small>
+          </Form>
         </Card>
       </div>
 
+      {o.status === 'Requested' && (
+        <div className="sticky-footer">
+          <button
+            type="button"
+            className="btn-danger"
+            disabled={busy}
+            onClick={() => setRejectOpen(true)}
+          >
+            <X size={16} />
+            {t('Reject order')}
+          </button>
+          <button type="submit" form="review-form" value="approve" className="primary" disabled={busy}>
+            <Check size={16} />
+            {busy ? t('Saving…') : t('Approve order')}
+          </button>
+        </div>
+      )}
+
       <Sheet open={rejectOpen} title={t('Reject order')} onClose={() => setRejectOpen(false)}>
-        <form onSubmit={handleReject} className="form-stack">
+        <Form onSubmit={handleReject} className="form-stack">
+          {error && <Banner tone="error">{error}</Banner>}
           <div className="field">
             <label htmlFor="reject-reason">{t('Rejection reason')}</label>
             <input id="reject-reason" name="reason" required />
@@ -767,7 +991,7 @@ export function ReviewOrderPage({
           <button type="submit" className="btn-danger" disabled={busy}>
             {busy ? t('Saving…') : t('Confirm rejection')}
           </button>
-        </form>
+        </Form>
       </Sheet>
     </>
   );
@@ -785,18 +1009,33 @@ export function RecordPaymentPage({
   const [mode, setMode] = useState<'Cash' | 'UPI' | 'Bank'>('Cash');
   const [reference, setReference] = useState('');
   const [note, setNote] = useState('');
-  const [photo, setPhoto] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  async function handleFile(file?: File) {
-    if (!file) return;
-    setError('');
-    try {
-      setPhoto(await compressImageToDataUrl(file));
-    } catch (e) {
-      setError((e as Error).message);
-    }
+  useUnsavedGuard(amount !== String(remaining / 100) || Boolean(reference || note) || mode !== 'Cash');
+
+  if (!['Approved', 'Picked up'].includes(o.status)) {
+    return (
+      <>
+        <PageHeader
+          title={t('Record payment')}
+          backTo={`/order/${o.id}`}
+          meta={
+            <span className="order-header-number tabular">
+              {o.farmerName} · {o.number}
+            </span>
+          }
+        />
+        <Card>
+          <div className="empty-state">
+            <h3>{t('Record payment unavailable until approved')}</h3>
+            <Link to={`/order/${o.id}`} className="btn primary">
+              {t('Back')}
+            </Link>
+          </div>
+        </Card>
+      </>
+    );
   }
 
   async function handleSubmit(e: FormEvent) {
@@ -806,6 +1045,10 @@ export function RecordPaymentPage({
       setError('Enter a valid amount.');
       return;
     }
+    if (paise > remaining) {
+      setError('Payment exceeds balance due.');
+      return;
+    }
     setBusy(true);
     setError('');
     try {
@@ -813,13 +1056,12 @@ export function RecordPaymentPage({
         {
           action: 'payment.create',
           id: o.id,
-          data: { amount: paise, mode, reference, note, photo },
+          data: { amount: paise, mode, reference: reference.trim(), note: note.trim() },
         },
         `/order/${o.id}`,
       );
-      setPhoto('');
     } catch (err) {
-      setError((err as Error).message);
+      setError(humanizeError(err));
     } finally {
       setBusy(false);
     }
@@ -827,21 +1069,27 @@ export function RecordPaymentPage({
 
   return (
     <>
-      <PageHeader title={t('Record payment')} backTo={`/order/${o.id}`} />
+      <PageHeader
+        title={t('Record payment')}
+        backTo={`/order/${o.id}`}
+        meta={
+          <span className="order-header-number tabular">
+            {o.farmerName} · {o.number}
+          </span>
+        }
+      />
       {error && (
         <Banner tone="error" onDismiss={() => setError('')}>
           {error}
         </Banner>
       )}
 
-      <form onSubmit={handleSubmit} className="form-stack">
+      <Form onSubmit={handleSubmit} className="form-stack">
         <Card>
           <div className="form-stack">
-            <div>
-              <h3>{o.farmerName}</h3>
-              <small className="tabular">
-                {o.number} · {t('Balance due')}: {money(remaining)}
-              </small>
+            <div className="payment-due-banner">
+              <small>{t('Balance due')}</small>
+              <div className="money-due tabular">{money(remaining)}</div>
             </div>
 
             <div className="field">
@@ -852,6 +1100,8 @@ export function RecordPaymentPage({
                 type="number"
                 inputMode="decimal"
                 step="0.01"
+                min="0.01"
+                max={remaining / 100}
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
                 required
@@ -889,37 +1139,14 @@ export function RecordPaymentPage({
                   id="pay-ref"
                   value={reference}
                   onChange={(e) => setReference(e.target.value)}
-                  placeholder="Optional UTR / receipt #"
+                  required={mode !== 'Cash'}
+                  placeholder={t(mode === 'Cash' ? 'Optional receipt number' : 'Required UTR / reference')}
                 />
               </div>
               <div className="field">
                 <label htmlFor="pay-note">{t('Note')}</label>
                 <input id="pay-note" value={note} onChange={(e) => setNote(e.target.value)} />
               </div>
-            </div>
-
-            <div className="field">
-              <label htmlFor="pay-photo">
-                {t('Payment photo')} {mode === 'UPI' ? '*' : ''}
-              </label>
-              <div className="file-drop">
-                <Upload size={18} />
-                <input
-                  id="pay-photo"
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  onChange={(e) => handleFile(e.target.files?.[0])}
-                />
-              </div>
-              {photo && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 6 }}>
-                  <img src={photo} className="photo-preview" alt={t('Photo preview')} />
-                  <button type="button" className="btn-sm" onClick={() => setPhoto('')}>
-                    {t('Retry photo')}
-                  </button>
-                </div>
-              )}
             </div>
           </div>
         </Card>
@@ -933,7 +1160,7 @@ export function RecordPaymentPage({
             {busy ? t('Saving…') : t('Save payment')}
           </button>
         </div>
-      </form>
+      </Form>
     </>
   );
 }

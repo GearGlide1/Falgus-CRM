@@ -1,10 +1,11 @@
-import { t } from '../i18n';
+import { type Order, orderStatusLabel, tokenWindow, normalizeMobile } from '../../../../packages/shared/src/index';
+import { getLanguage, t } from '../i18n';
 
 const istDateFormatter = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Kolkata',
 });
 
-const istDateTimeFormatter = new Intl.DateTimeFormat('en-IN', {
+const istDateTimeFormatter = () => new Intl.DateTimeFormat(getLanguage() === 'hi' ? 'hi-IN' : 'en-IN', {
   timeZone: 'Asia/Kolkata',
   day: '2-digit',
   month: 'short',
@@ -14,12 +15,14 @@ const istDateTimeFormatter = new Intl.DateTimeFormat('en-IN', {
   hour12: true,
 });
 
-const istDayFormatter = new Intl.DateTimeFormat('en-IN', {
+const istDayFormatter = () => new Intl.DateTimeFormat(getLanguage() === 'hi' ? 'hi-IN' : 'en-IN', {
   timeZone: 'Asia/Kolkata',
   day: '2-digit',
   month: 'short',
   year: 'numeric',
 });
+
+export function dayIST(iso:string): string { return istDateFormatter.format(new Date(iso)); }
 
 export function todayIST(): string {
   return istDateFormatter.format(new Date());
@@ -29,14 +32,14 @@ export function formatIST(iso?: string): string {
   if (!iso) return '—';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return `${istDateTimeFormatter.format(d)} IST`;
+  return `${istDateTimeFormatter().format(d)} IST`;
 }
 
 export function formatDateShort(dateStr?: string): string {
   if (!dateStr) return '—';
   const d = new Date(dateStr.length === 10 ? `${dateStr}T00:00:00+05:30` : dateStr);
   if (Number.isNaN(d.getTime())) return dateStr;
-  return istDayFormatter.format(d);
+  return istDayFormatter().format(d);
 }
 
 export function relativeDate(iso?: string): string {
@@ -48,20 +51,20 @@ export function relativeDate(iso?: string): string {
   const diffMin = Math.floor(diffMs / 60000);
   if (diffMs < 0) return formatDateShort(iso);
   if (diffMin < 1) return t('Just now');
-  if (diffMin < 60) return `${diffMin}m ${t('ago')}`;
+  if (diffMin < 60) return getLanguage()==='hi'?`${diffMin} मिनट पहले`:`${diffMin}m ${t('ago')}`;
 
   const diffHours = Math.floor(diffMin / 60);
   const today = todayIST();
   const targetDay = istDateFormatter.format(d);
   if (targetDay === today) {
-    return diffHours === 1 ? `1h ${t('ago')}` : `${diffHours}h ${t('ago')}`;
+    return getLanguage()==='hi'?`${diffHours} घंटे पहले`:`${diffHours}h ${t('ago')}`;
   }
 
   const yesterday = istDateFormatter.format(new Date(Date.now() - 86400000));
   if (targetDay === yesterday) return t('Yesterday');
 
   const diffDays = Math.floor(diffMs / 86400000);
-  if (diffDays <= 6) return `${diffDays}d ${t('ago')}`;
+  if (diffDays <= 6) return getLanguage()==='hi'?`${diffDays} दिन पहले`:`${diffDays}d ${t('ago')}`;
   if (diffDays <= 13) return t('Last week');
 
   return formatDateShort(iso);
@@ -76,7 +79,7 @@ export function dateGroupLabel(iso?: string): string {
   if (targetDay === today) return t('Today');
   const yesterday = istDateFormatter.format(new Date(Date.now() - 86400000));
   if (targetDay === yesterday) return t('Yesterday');
-  return istDayFormatter.format(d);
+  return istDayFormatter().format(d);
 }
 
 export function initials(name: string): string {
@@ -121,36 +124,16 @@ export async function compressImageToDataUrl(file: File): Promise<string> {
   });
 }
 
-export function buildWhatsappOrderLink(
-  o: {
-    farmerName: string;
-    number: string;
-    kg: number;
-    date: string;
-    requestedKg: number;
-    requestedDate: string;
-    status: string;
-    token?: string;
-    total: number;
-    received: number;
-    vehicle?: string;
-  },
-  invoiceUrl?: string,
-): string {
-  const lines = [
-    `Falgu’s / फाल्गु (${o.number})`,
-    `${o.farmerName}`,
-    `Status: ${o.status}`,
-    `Approved: ${o.kg} kg · ${formatDateShort(o.date)}`,
-  ];
-  if (o.requestedKg !== o.kg || o.requestedDate !== o.date) {
-    lines.push(`Requested: ${o.requestedKg} kg · ${formatDateShort(o.requestedDate)}`);
-  }
-  if (o.status === 'Approved' && o.token) {
-    lines.push(`Gate token: ${o.token}`);
-    lines.push('Please show this token at the gate for pickup.');
-  }
-  if (o.vehicle) lines.push(`Vehicle: ${o.vehicle}`);
-  if (invoiceUrl) lines.push(`Invoice (30 days): ${invoiceUrl}`);
-  return `https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`;
+export function buildWhatsappOrderLink(o: Order, invoiceUrl?: string, mobile?: string): string {
+ const lines = [`Falgu’s / फाल्गु (${o.number})`, o.farmerName, `${t('Status')}: ${orderStatusLabel(o,t)}`];
+ const approved=['Approved','Picked up'].includes(o.status);
+ lines.push(`${t(approved?'Billed quantity':'Requested')}: ${approved?o.kg:o.requestedKg} kg · ${formatDateShort(approved?o.date:o.requestedDate)}`);
+ if(o.status==='Approved'&&o.token){
+  const window=tokenWindow(o.date);
+  lines.push(`${t('Gate token')}: ${o.token}`,`${t('Valid pickup window')}: ${formatDateShort(window.from)} – ${formatDateShort(new Date(Date.parse(window.until)-1).toISOString())}`);
+ }
+ if(o.vehicle)lines.push(`${t('vehicle')}: ${o.vehicle}`);
+ if(invoiceUrl)lines.push(`${t('Invoice')}: ${invoiceUrl}`);
+ const recipient=mobile?normalizeMobile(mobile):'';
+ return `https://wa.me/${/^\d{10}$/.test(recipient)?'91'+recipient:''}?text=${encodeURIComponent(lines.join('\n'))}`;
 }

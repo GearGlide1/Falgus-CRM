@@ -9,7 +9,30 @@
     <title>Falgus CRM</title>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><main id="startup-fallback" style="font:16px system-ui;max-width:520px;margin:10vh auto;padding:24px" role="status">
+      <h1>Loading Falgu’s CRM…</h1><p>ऐप लोड हो रहा है।</p>
+      <button type="button" id="startup-reload" style="min-height:44px">Reload / फिर लोड करें</button>
+    </main></div>
+    <script>
+      document.getElementById('startup-reload').addEventListener('click', () => location.reload());
+      function startupFailure() {
+        const panel = document.getElementById('startup-fallback');
+        if (!panel) return;
+        panel.querySelector('h1').textContent = 'The app could not load';
+        panel.querySelector('p').textContent = 'ऐप लोड नहीं हो सका। Please reload to try again.';
+      }
+      window.addEventListener('error', startupFailure, true);
+      window.addEventListener('vite:preloadError', (event) => {
+        startupFailure();
+        try {
+          if (!sessionStorage.getItem('startup-reload-attempted') && !document.querySelector('form[data-dirty="true"]')) {
+            sessionStorage.setItem('startup-reload-attempted', '1');
+            event.preventDefault(); location.reload();
+          }
+        } catch { /* Manual reload remains available. */ }
+      });
+      setTimeout(startupFailure, 12000);
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

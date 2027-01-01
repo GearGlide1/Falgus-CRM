@@ -1,8 +1,11 @@
 import { useState } from 'react';
 import { Package, Truck, Wallet, AlertCircle, Download } from 'lucide-react';
-import { money, due, type State } from '../../../packages/shared/src/index';
+import { money, due, selectKpis, type State } from '../../../packages/shared/src/index';
+import { todayIST, dayIST } from './utils/format';
 import { t } from './i18n';
 import { Card, KpiCard, PageHeader, ResetFilterButton } from './components/ui';
+import { DatePicker } from './components/DatePicker';
+import { Pagination, usePagination } from './components/Pagination';
 
 export default function Reports({
   s,
@@ -11,19 +14,20 @@ export default function Reports({
   s: State;
   csv: (name: string, rows: Record<string, unknown>[]) => void;
 }) {
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
+  const [from, setFrom] = useState(() => todayIST().slice(0,7)+'-01');
+  const [to, setTo] = useState(todayIST);
 
   const orders = s.orders.filter(
-    (o) => (!from || o.date >= from) && (!to || o.date <= to),
+    (o) => { const date=o.status==='Picked up' && o.pickedAt ? dayIST(o.pickedAt) : o.date; return (!from || date >= from) && (!to || date <= to); },
   );
   const payments = s.payments.filter(
-    (p) => (!from || p.at.slice(0, 10) >= from) && (!to || p.at.slice(0, 10) <= to),
+    (p) => (!from || dayIST(p.at) >= from) && (!to || dayIST(p.at) <= to),
   );
 
+  const kpis = selectKpis(orders);
   const report = s.users.map((u) => {
-    const userOrders = orders.filter((o) => o.by === u.id);
-    const userPayments = payments.filter((p) => p.by === u.id);
+    const userOrders = orders.filter((o) => o.by === u.id && !['Rejected','Cancelled'].includes(o.status));
+    const userPayments = payments.filter((p) => s.orders.some(o => o.id === p.orderId && o.by === u.id));
     return {
       name: u.name,
       role: u.role,
@@ -31,22 +35,39 @@ export default function Reports({
       kg: userOrders.reduce((n, o) => n + o.kg, 0),
       collectedPaise: userPayments.reduce((n, p) => n + p.amount, 0),
     };
-  });
+  }).filter(r => r.orders > 0 || r.collectedPaise !== 0);
 
+  const activityDates = new Set([
+    ...s.orders.map((o) => o.date),
+    ...s.payments.map((p) => p.at.slice(0, 10)),
+  ]);
   const rejections = orders.filter((o) => o.status === 'Rejected');
+  const rejectionsPager = usePagination(rejections, `${from}|${to}`);
 
   return (
     <>
       <PageHeader title={t('Reports and exports')} />
 
-      <div className="filter-bar">
-        <div className="field" style={{ flex: '1 1 140px' }}>
+      <div className="filter-bar filter-bar-dates">
+        <div className="field" style={{ flex: '1 1 160px' }}>
           <label htmlFor="rep-from">{t('From')}</label>
-          <input id="rep-from" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+          <DatePicker
+            id="rep-from"
+            value={from}
+            onChange={setFrom}
+            max={to || undefined}
+            activityDates={activityDates}
+          />
         </div>
-        <div className="field" style={{ flex: '1 1 140px' }}>
+        <div className="field" style={{ flex: '1 1 160px' }}>
           <label htmlFor="rep-to">{t('To')}</label>
-          <input id="rep-to" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+          <DatePicker
+            id="rep-to"
+            value={to}
+            onChange={setTo}
+            min={from || undefined}
+            activityDates={activityDates}
+          />
         </div>
         {(from || to) && (
           <ResetFilterButton
@@ -58,15 +79,16 @@ export default function Reports({
         )}
       </div>
 
+      <p>{t('Weights by pickup date · receipts by payment date · current balances for selected orders. Rejected and cancelled orders excluded.')}</p>
       <div className="kpi-grid">
         <KpiCard
           label={t('Ordered')}
-          value={`${orders.reduce((n, o) => n + o.kg, 0).toLocaleString('en-IN')} kg`}
+          value={`${kpis.orderedKg.toLocaleString('en-IN')} kg`}
           icon={<Package size={22} strokeWidth={1.75} />}
         />
         <KpiCard
           label={t('Picked up')}
-          value={`${orders.reduce((n, o) => n + (o.loadedKg || 0), 0).toLocaleString('en-IN')} kg`}
+          value={`${kpis.pickedUpKg.toLocaleString('en-IN')} kg`}
           icon={<Truck size={22} strokeWidth={1.75} />}
         />
         <KpiCard
@@ -77,9 +99,7 @@ export default function Reports({
         <KpiCard
           label={t('Payment due')}
           value={money(
-            orders
-              .filter((o) => o.status === 'Picked up')
-              .reduce((n, o) => n + due(o), 0),
+            kpis.dueAmount,
           )}
           icon={<AlertCircle size={22} strokeWidth={1.75} />}
         />
@@ -87,7 +107,7 @@ export default function Reports({
 
       <Card>
         <div className="card-head">
-          <h2>{t('Team performance')}</h2>
+          <h2>{t('Team performance')}</h2><small>{t('Receipts attributed to the order owner')}</small>
         </div>
         <div className="form-stack">
           {report.map((r, i) => {
@@ -99,7 +119,7 @@ export default function Reports({
                     {r.name} · {t(r.role)}
                   </strong>
                   <small className="tabular">
-                    {r.orders} · {r.kg.toLocaleString('en-IN')} kg · {money(r.collectedPaise)}
+                    {r.orders} {t(r.orders === 1 ? 'order' : 'orders')} · {r.kg.toLocaleString('en-IN')} kg · {money(r.collectedPaise)}
                   </small>
                 </div>
                 <div className="bar-track" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
@@ -123,6 +143,7 @@ export default function Reports({
             <Download size={16} />
             {t('Export farmers')}
           </button>
+          <button type="button" onClick={() => csv('money-due-by-farmer', s.farmers.map(f => ({farmer:f.name,mobile:f.mobile,duePaise:orders.filter(o => o.farmerId === f.id).reduce((n,o) => n+due(o),0)})).filter(f => f.duePaise > 0))}>{t('Export dues by farmer')}</button>
           <button type="button" onClick={() => csv('team-report', report)}>
             <Download size={16} />
             {t('Export team')}
@@ -131,20 +152,30 @@ export default function Reports({
       </Card>
 
       {rejections.length > 0 && (
-        <Card>
-          <div className="card-head">
+        <Card flush>
+          <div className="card-head" style={{ padding: '20px 20px 0' }}>
             <h2>{t('Rejections')}</h2>
           </div>
-          <div className="form-stack">
-            {rejections.map((o) => (
-              <div key={o.id}>
-                <strong>
+          <div style={{ padding: '0 20px 16px' }} className="payment-history-list">
+            {rejectionsPager.pageItems.map((o) => (
+              <div key={o.id} className="payment-history-item">
+                <strong className="tabular">
                   {o.number} · {o.farmerName}
                 </strong>
                 <p>{o.reason}</p>
               </div>
             ))}
           </div>
+          <Pagination
+            page={rejectionsPager.page}
+            pageSize={rejectionsPager.pageSize}
+            total={rejectionsPager.total}
+            totalPages={rejectionsPager.totalPages}
+            start={rejectionsPager.start}
+            end={rejectionsPager.end}
+            onPageChange={rejectionsPager.setPage}
+            onPageSizeChange={rejectionsPager.setPageSize}
+          />
         </Card>
       )}
     </>

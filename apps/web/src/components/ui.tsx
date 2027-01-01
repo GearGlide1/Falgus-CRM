@@ -1,8 +1,8 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type InputHTMLAttributes } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, X, RotateCcw, AlertCircle, CheckCircle2, Info } from 'lucide-react';
-import { due, money, type Order } from '../../../../packages/shared/src/index';
-import { t } from '../i18n';
+import { due, money, orderStatusLabel, type Order } from '../../../../packages/shared/src/index';
+import { getLanguage, t } from '../i18n';
 import { formatIST, initials, relativeDate } from '../utils/format';
 
 export function Card({
@@ -22,17 +22,20 @@ export function PageHeader({
   backTo,
   onBack,
   badge,
+  meta,
   action,
 }: {
   title: string;
   backTo?: string;
   onBack?: () => void;
   badge?: ReactNode;
+  meta?: ReactNode;
   action?: ReactNode;
 }) {
+  const hasBack = Boolean(backTo || onBack);
   return (
     <div className="page-header">
-      <div className="page-header-left">
+      <div className={`page-header-left ${hasBack ? 'has-back' : ''}`}>
         <div className="page-header-title-row">
           {backTo ? (
             <Link to={backTo} className="back-link" aria-label={t('Back')}>
@@ -43,8 +46,13 @@ export function PageHeader({
               <ArrowLeft size={20} strokeWidth={1.75} />
             </button>
           ) : null}
-          <h1>{title}</h1>
-          {badge}
+          <div className="page-header-copy">
+            <div className="page-header-heading">
+              <h1>{title}</h1>
+              {badge}
+            </div>
+            {meta && <div className="page-header-meta">{meta}</div>}
+          </div>
         </div>
       </div>
       {action && <div className="page-header-actions">{action}</div>}
@@ -77,16 +85,56 @@ export function KpiCard({
   );
 }
 
+export function getOrderStatusMeta(order: Order): {
+  label: string;
+  tone: 'requested' | 'approved' | 'picked-up' | 'rejected' | 'cancelled' | 'due' | 'partial';
+} {
+  const label=orderStatusLabel(order,t);
+  if(order.status==='Requested')return {label,tone:'requested'};
+  if(order.status==='Rejected')return {label,tone:'rejected'};
+  if(order.status==='Cancelled')return {label,tone:'cancelled'};
+  if(order.status==='Picked up')return {label,tone:due(order)>0?'due':'picked-up'};
+  return {label,tone:due(order)===0?'picked-up':order.received>0?'partial':'approved'};
+}
+
+function dueOfLabel(totalPaise: number): string {
+  return getLanguage() === 'hi'
+    ? `${money(totalPaise)} में से बकाया`
+    : `due of ${money(totalPaise)}`;
+}
+
+export function getOrderAmountDisplay(order: Order): {
+  primary: string;
+  secondary?: string;
+} | null {
+  if (order.status === 'Rejected' || order.status === 'Cancelled') return null;
+  const remaining = due(order);
+  if (order.status === 'Requested') {
+    return { primary: money(order.total), secondary: t('Estimate') };
+  }
+  if (order.status === 'Picked up') {
+    // Full unpaid pickup: show total ONCE (status already says "Picked up · Payment pending")
+    if (order.received === 0 && remaining > 0) {
+      return { primary: money(order.total) };
+    }
+    // Partial payment: show genuine balance due with total context (no duplicate value)
+    if (order.received > 0 && remaining > 0) {
+      return { primary: money(remaining), secondary: dueOfLabel(order.total) };
+    }
+    // Fully paid: show order value once
+    return { primary: money(order.total) };
+  }
+  // Approved
+  if (order.received > 0 && remaining > 0) {
+    return { primary: money(remaining), secondary: dueOfLabel(order.total) };
+  }
+  return { primary: money(order.total) };
+}
+
 export function StatusChip({ order }: { order: Order }) {
-  const isDue = order.status === 'Picked up' && due(order) > 0;
-  const slug = order.status.toLowerCase().replace(/\s+/g, '-');
-  const cls = isDue ? 'chip-due' : `chip-${slug}`;
-  return (
-    <span className={`chip ${cls}`}>
-      {t(order.status)}
-      {order.status === 'Picked up' ? (isDue ? ` · ${money(due(order))} ${t('due')}` : ` · ${t('Paid')}`) : ''}
-    </span>
-  );
+  const { tone } = getOrderStatusMeta(order);
+  const label = orderStatusLabel(order, t);
+  return <span className={`chip chip-${tone}`}>{label}</span>;
 }
 
 export function Avatar({ name, size = 'md' }: { name: string; size?: 'sm' | 'md' | 'lg' }) {
@@ -103,8 +151,7 @@ export function RelativeTime({ iso, showExact = false }: { iso?: string; showExa
   const exact = formatIST(iso);
   return (
     <time dateTime={iso} title={exact}>
-      {relativeDate(iso)}
-      {showExact ? ` · ${exact}` : ''}
+      {showExact ? exact : relativeDate(iso)}
     </time>
   );
 }
@@ -205,17 +252,22 @@ export function Sheet({
   footer?: ReactNode;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = () => {
+    if (panelRef.current?.querySelector('form[data-dirty="true"]') && !window.confirm(t('You have unsaved changes. Leave this page?'))) return;
+    onClose();
+  };
 
   useEffect(() => {
     if (!open) return;
     const prevFocus = document.activeElement as HTMLElement | null;
     const panel = panelRef.current;
-    panel?.focus();
+    panel?.querySelector<HTMLButtonElement>('.sheet-head button')?.focus();
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        closeRef.current();
         return;
       }
       if (e.key === 'Tab' && panel) {
@@ -244,7 +296,7 @@ export function Sheet({
       document.body.style.overflow = prevOverflow;
       prevFocus?.focus();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -253,7 +305,7 @@ export function Sheet({
       className="sheet-backdrop"
       role="presentation"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) closeRef.current();
       }}
     >
       <div
@@ -266,7 +318,7 @@ export function Sheet({
       >
         <div className="sheet-head">
           <h2>{title}</h2>
-          <button type="button" className="btn-icon" onClick={onClose} aria-label={t('Close')}>
+          <button type="button" className="btn-icon" onClick={() => closeRef.current()} aria-label={t('Close')}>
             <X size={20} strokeWidth={1.75} />
           </button>
         </div>
@@ -358,4 +410,13 @@ export function ResetFilterButton({ onClick }: { onClick: () => void }) {
       {t('Reset')}
     </button>
   );
+}
+
+export function FilePicker({ id, onChange, ...props }: InputHTMLAttributes<HTMLInputElement> & { id: string }) {
+  const [name, setName] = useState('');
+  return <div className="file-picker">
+    <input {...props} id={id} type="file" className="file-input-hidden" onChange={e => { setName(e.target.files?.[0]?.name || ''); onChange?.(e); }} />
+    <label className="btn file-picker-button" htmlFor={id}>{t('Choose file')}</label>
+    <span className="file-name" title={name}>{name || t('No file selected')}</span>
+  </div>;
 }

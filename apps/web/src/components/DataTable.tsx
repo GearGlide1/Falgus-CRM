@@ -1,7 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { t } from '../i18n';
+import type { ReactNode } from 'react';
 import { EmptyState } from './ui';
+import { DEFAULT_PAGE_SIZE, Pagination, usePagination } from './Pagination';
 
 export interface Column<T> {
   key: string;
@@ -18,7 +17,7 @@ export function DataTable<T extends { id: string }>({
   emptyTitle,
   emptyDescription,
   emptyAction,
-  pageSize = 12,
+  pageSize = DEFAULT_PAGE_SIZE,
   resetKey = '',
 }: {
   rows: T[];
@@ -31,19 +30,9 @@ export function DataTable<T extends { id: string }>({
   pageSize?: number;
   resetKey?: string;
 }) {
-  const [page, setPage] = useState(0);
+  const pager = usePagination(rows, resetKey, pageSize);
 
-  useEffect(() => {
-    setPage(0);
-  }, [resetKey]);
-
-  const total = rows.length;
-  const maxPage = Math.max(0, Math.ceil(total / pageSize) - 1);
-  const safePage = Math.min(page, maxPage);
-  const start = safePage * pageSize;
-  const slice = rows.slice(start, start + pageSize);
-
-  if (!total) {
+  if (!rows.length) {
     return <EmptyState title={emptyTitle} description={emptyDescription} action={emptyAction} />;
   }
 
@@ -61,7 +50,7 @@ export function DataTable<T extends { id: string }>({
             </tr>
           </thead>
           <tbody>
-            {slice.map((row) => (
+            {pager.pageItems.map((row) => (
               <tr
                 key={row.id}
                 className={onRowClick ? 'row-clickable' : undefined}
@@ -83,31 +72,18 @@ export function DataTable<T extends { id: string }>({
         </table>
       </div>
 
-      <div className="mobile-list">{slice.map((row) => mobileRow(row))}</div>
+      <div className="mobile-list">{pager.pageItems.map((row) => mobileRow(row))}</div>
 
-      <div className="table-footer">
-        <span className="tabular">
-          {t('Showing')} {start + 1}–{Math.min(start + pageSize, total)} {t('of')} {total}
-        </span>
-        <div className="pager">
-          <button
-            type="button"
-            disabled={safePage === 0}
-            onClick={() => setPage((p) => Math.max(0, p - 1))}
-            aria-label={t('Previous page')}
-          >
-            <ChevronLeft size={16} />
-          </button>
-          <button
-            type="button"
-            disabled={safePage >= maxPage}
-            onClick={() => setPage((p) => Math.min(maxPage, p + 1))}
-            aria-label={t('Next page')}
-          >
-            <ChevronRight size={16} />
-          </button>
-        </div>
-      </div>
+      <Pagination
+        page={pager.page}
+        pageSize={pager.pageSize}
+        total={pager.total}
+        totalPages={pager.totalPages}
+        start={pager.start}
+        end={pager.end}
+        onPageChange={pager.setPage}
+        onPageSizeChange={pager.setPageSize}
+      />
     </>
   );
 }

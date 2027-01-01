@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -23,7 +23,6 @@ import {
   Languages,
 } from 'lucide-react';
 import type { User } from '../../../../packages/shared/src/index';
-import { demo } from '../api';
 import { t } from '../i18n';
 import { Avatar, Sheet } from './ui';
 
@@ -90,10 +89,27 @@ export function Shell({
   });
   const [moreOpen, setMoreOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+  const accountRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     localStorage.setItem('sidebar-expanded', expanded ? '1' : '0');
   }, [expanded]);
+
+  useEffect(() => {
+    if (!accountOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (!accountRef.current?.contains(e.target as Node)) setAccountOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAccountOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [accountOpen]);
 
   useEffect(() => {
     const onResize = () => {
@@ -129,6 +145,9 @@ export function Shell({
           { path: 'payments', label: 'Payments', icon: Wallet },
           { path: 'farmers', label: 'Farmers', icon: Users },
         ];
+
+  const mobileTabPaths = new Set(mobileTabs.map((tab) => tab.path));
+  const moreActive = moreOpen || (user.role !== 'Sales' && !mobileTabPaths.has(page));
 
   return (
     <div className={`app ${expanded ? 'expanded' : ''}`}>
@@ -213,8 +232,8 @@ export function Shell({
               <Search size={16} strokeWidth={1.75} aria-hidden="true" />
               <input
                 type="search"
-                aria-label={t('Search orders')}
-                placeholder={t('Search farmer, token, or vehicle')}
+                aria-label={t('Search by farmer, order number, token, or vehicle')}
+                placeholder={t('Search orders')}
                 value={globalSearch}
                 onChange={(e) => onGlobalSearch(e.target.value)}
               />
@@ -222,7 +241,6 @@ export function Shell({
           </div>
 
           <div className="topbar-right">
-            {demo && <span className="demo-badge">{t('DEMO')}</span>}
             <button
               type="button"
               className="btn-ghost btn-sm"
@@ -241,7 +259,7 @@ export function Shell({
               {theme === 'light' ? <Moon size={18} strokeWidth={1.75} /> : <Sun size={18} strokeWidth={1.75} />}
             </button>
 
-            <div className="popover-anchor">
+            <div className="popover-anchor" ref={accountRef}>
               <button
                 type="button"
                 className="account-trigger"
@@ -277,7 +295,7 @@ export function Shell({
 
             <button
               type="button"
-              className="btn-icon"
+              className="btn-icon mobile-logout-btn"
               aria-label={t('Log out')}
               onClick={onLogout}
             >
@@ -303,7 +321,7 @@ export function Shell({
             {user.role !== 'Sales' && (
               <button
                 type="button"
-                className={moreOpen ? 'active' : ''}
+                className={moreActive ? 'active' : ''}
                 onClick={() => setMoreOpen(true)}
                 aria-expanded={moreOpen}
               >

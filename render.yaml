@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: falgus-api
+    runtime: node
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MONGODB_URI
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_EXPIRES_IN
+        value: 1d
+      - key: APP_ORIGIN
+        sync: false
+      - key: DEFAULT_ADMIN_MOBILE
+        sync: false
+      - key: DEFAULT_ADMIN_NAME
+        value: Admin

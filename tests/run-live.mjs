@@ -1,2 +1,0 @@
-import {MongoMemoryReplSet} from 'mongodb-memory-server';import {spawn} from 'node:child_process';
-let replica;try{replica=await MongoMemoryReplSet.create({binary:{version:'8.0.17'},replSet:{count:1}});const child=spawn('cmd.exe',['/d','/s','/c','npx vitest run tests/contracts.test.ts'],{stdio:'inherit',env:{...process.env,MONGODB_TEST_URI:replica.getUri()}});const code=await new Promise(resolve=>child.on('exit',resolve));process.exitCode=Number(code)}finally{await replica?.stop()}

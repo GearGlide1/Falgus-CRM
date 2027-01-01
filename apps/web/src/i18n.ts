@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react';
 import i18next from 'i18next';
 
 const hi: Record<string, string> = {
@@ -41,6 +42,26 @@ const hi: Record<string, string> = {
 
   // Auth & entry
   'Sign in': 'साइन इन',
+  'Welcome to Falgu CRM': 'फाल्गु CRM में आपका स्वागत है',
+  'Please choose your user type to continue.': 'आगे बढ़ने के लिए अपना उपयोगकर्ता प्रकार चुनें।',
+  'Compost operations': 'कम्पोस्ट संचालन',
+  'Manage and oversee your business operations.': 'अपने व्यवसाय संचालन का प्रबंधन और निगरानी करें।',
+  'Access your workspace and assigned tasks.': 'अपने कार्यक्षेत्र और सौंपे गए कार्यों तक पहुँचें।',
+  'Continue as Admin': 'एडमिन के रूप में जारी रखें',
+  'Continue as Staff': 'स्टाफ के रूप में जारी रखें',
+  'Back to role selection': 'भूमिका चयन पर वापस जाएँ',
+  'Signing in as staff?': 'स्टाफ के रूप में साइन इन कर रहे हैं?',
+  'Signing in as admin?': 'एडमिन के रूप में साइन इन कर रहे हैं?',
+  'Verifying session…': 'सत्र की जाँच हो रही है…',
+  Staff: 'स्टाफ',
+  'Staff login': 'स्टाफ लॉगिन',
+  'Admin login': 'एडमिन लॉगिन',
+  'Login type': 'लॉगिन प्रकार',
+  'Select department': 'विभाग चुनें',
+  Department: 'विभाग',
+  Operations: 'ऑपरेशन्स',
+  'Password is set automatically': 'पासवर्ड स्वतः सेट होगा',
+  'Reset password to default and end active sessions?': 'पासवर्ड डिफ़ॉल्ट पर रीसेट करें और सक्रिय सत्र बंद करें?',
   'Sales team': 'सेल्स टीम',
   'Ops team': 'ऑप्स टीम',
   'Admin team': 'एडमिन टीम',
@@ -64,6 +85,7 @@ const hi: Record<string, string> = {
   'Balance due': 'बकाया राशि',
   'Outstanding balance': 'बकाया राशि',
   'Search orders': 'ऑर्डर खोजें',
+  'Search by farmer, order number, token, or vehicle': 'किसान, ऑर्डर नंबर, टोकन या वाहन से खोजें',
   'Search farmer, token, or vehicle': 'किसान, टोकन या वाहन खोजें',
   'No orders match your filters.': 'इन फ़िल्टर से कोई ऑर्डर नहीं मिला।',
   'No orders here yet.': 'अभी कोई ऑर्डर नहीं है।',
@@ -86,6 +108,11 @@ const hi: Record<string, string> = {
   Rejected: 'अस्वीकृत',
   Cancelled: 'रद्द',
   'Payment due': 'भुगतान बकाया',
+  'Picked up · Payment pending': 'उठाया गया · भुगतान बाकी',
+  'Partially paid': 'आंशिक भुगतान',
+  'Awaiting pickup': 'पिकअप बाकी',
+  Estimate: 'अनुमान',
+  orders: 'ऑर्डर',
 
   // Farmers
   'Add farmer': 'किसान जोड़ें',
@@ -140,6 +167,7 @@ const hi: Record<string, string> = {
   'Order details': 'ऑर्डर विवरण',
   'Vehicle and driver': 'वाहन और ड्राइवर',
   'Assign vehicle': 'वाहन जोड़ें',
+  'Add vehicle details': 'वाहन विवरण जोड़ें',
   'No vehicle assigned': 'वाहन निर्धारित नहीं',
   'Payment history': 'भुगतान इतिहास',
   'No payments recorded yet.': 'अभी कोई भुगतान दर्ज नहीं हुआ है।',
@@ -297,23 +325,233 @@ const hi: Record<string, string> = {
   'Offline · Demo data is saved on this device.': 'ऑफ़लाइन · डेमो डेटा इस डिवाइस पर सहेजा है।',
   'Offline · Reconnect before saving.': 'ऑफ़लाइन · सहेजने के लिए इंटरनेट से जुड़ें।',
 
-  // Dates
+  // Dates & calendar
   'Just now': 'अभी-अभी',
   ago: 'पहले',
   Today: 'आज',
   Yesterday: 'कल',
   'Last week': 'पिछले सप्ताह',
+  Clear: 'साफ़ करें',
+  'Select date': 'तारीख चुनें',
+  'Previous month': 'पिछला महीना',
+  'Next month': 'अगला महीना',
+  'Open calendar': 'कैलेंडर खोलें',
+
+  // Invoice
+  Subtotal: 'उप-कुल',
+  Amount: 'राशि',
+  Description: 'विवरण',
+  Rate: 'दर',
+  Tax: 'कर',
+  Qty: 'मात्रा',
+  'Company information': 'कंपनी विवरण',
+  'Farmer & order': 'किसान और ऑर्डर',
+  'Bank & payment details': 'बैंक और भुगतान विवरण',
+  'Revised': 'संशोधित',
+  'Invoice number': 'चालान संख्या',
+
+  // Activity log actions & fields
+  'No details available': 'कोई विवरण उपलब्ध नहीं है',
+  'Record payment unavailable until approved': 'स्वीकृति के बाद ही भुगतान दर्ज किया जा सकता है।',
+  'Pending approvals': 'समीक्षा के लिए लंबित ऑर्डर',
+  'Review pending orders': 'लंबित ऑर्डर की समीक्षा करें',
+  'All caught up': 'सभी ऑर्डर की समीक्षा हो चुकी है',
+  'No orders waiting for approval.': 'कोई ऑर्डर स्वीकृति के लिए लंबित नहीं है।',
+  'Orders awaiting approval': 'स्वीकृति के लिए लंबित ऑर्डर',
+  'order awaiting approval': 'ऑर्डर स्वीकृति के लिए लंबित',
+  'orders awaiting approval': 'ऑर्डर स्वीकृति के लिए लंबित',
+  'Unknown farmer': 'अज्ञात किसान',
+  'Unknown user': 'अज्ञात उपयोगकर्ता',
+  'Unknown order': 'अज्ञात ऑर्डर',
+  Attached: 'संलग्न',
+  Updated: 'अपडेट किया गया',
+  Removed: 'हटाया गया',
+  'Cancelled by': 'रद्दकर्ता',
+  'Reason': 'कारण',
+  'Farmer registered': 'किसान पंजीकृत',
+  'Farmer updated': 'किसान अपडेट किया गया',
+  'Order created': 'ऑर्डर बनाया गया',
+  'Order updated': 'ऑर्डर अपडेट किया गया',
+  'Vehicle updated': 'वाहन विवरण अपडेट',
+  'Order approved': 'ऑर्डर स्वीकृत',
+  'Order rejected': 'ऑर्डर अस्वीकृत',
+  'Order cancelled': 'ऑर्डर रद्द किया गया',
+  'Order picked up': 'ऑर्डर उठाया गया',
+  'Payment recorded': 'भुगतान दर्ज किया गया',
+  'Payment updated': 'भुगतान अपडेट किया गया',
+  'Payment reversed': 'भुगतान वापस लिया गया',
+  'Price updated': 'मूल्य अपडेट किया गया',
+  'Settings updated': 'सेटिंग्स अपडेट की गईं',
+  'Team member added': 'टीम सदस्य जोड़ा गया',
+  'Team access changed': 'टीम पहुँच बदली गई',
+  'Password reset': 'पासवर्ड रीसेट किया गया',
+  'Invoice email resent': 'चालान ईमेल फिर भेजा गया',
+  'Activity recorded': 'गतिविधि दर्ज हुई',
+
+  // Pagination
+  Pagination: 'पृष्ठ संख्या',
+  records: 'रिकॉर्ड',
+  'Records per page': 'प्रति पेज रिकॉर्ड',
+  page: 'पेज',
+  Page: 'पेज',
+  Previous: 'पिछला',
+  Next: 'अगला',
+
+  // Calendar weekdays & months
+  Su: 'रवि',
+  Mo: 'सोम',
+  Tu: 'मंगल',
+  We: 'बुध',
+  Th: 'गुरु',
+  Fr: 'शुक्र',
+  Sa: 'शनि',
+  January: 'जनवरी',
+  February: 'फ़रवरी',
+  March: 'मार्च',
+  April: 'अप्रैल',
+  May: 'मई',
+  June: 'जून',
+  July: 'जुलाई',
+  August: 'अगस्त',
+  September: 'सितंबर',
+  October: 'अक्टूबर',
+  November: 'नवंबर',
+  December: 'दिसंबर',
 };
 
+Object.assign(hi, {
+  "This field is required.": "यह जानकारी आवश्यक है।",
+  "Enter a 10-digit mobile number": "10 अंकों का मोबाइल नंबर दर्ज करें",
+  "Choose file": "फ़ाइल चुनें",
+  "No file selected": "कोई फ़ाइल नहीं चुनी गई",
+  "My book": "मेरे रिकॉर्ड",
+  "All orders": "सभी ऑर्डर",
+  "All farmers": "सभी किसान",
+  "Order numbers are unique identifiers.": "ऑर्डर नंबर विशिष्ट पहचान हैं।",
+  "Totals for filtered orders": "फ़िल्टर किए गए ऑर्डर का कुल",
+  "Totals for all orders in this book": "इस खाते के सभी ऑर्डर का कुल",
+  "orders · approved and collected": "ऑर्डर · स्वीकृत और उठाए गए",
+  "Payment pending": "भुगतान लंबित",
+  "Whole kilograms within settings limits": "सेटिंग्स की सीमा में पूरे किलोग्राम",
+  "Select a farmer to continue.": "आगे बढ़ने के लिए किसान चुनें।",
+  "No farmers match": "कोई किसान नहीं मिला",
+  "Search payments": "भुगतान खोजें",
+  "Copy token": "टोकन कॉपी करें",
+  "Copied": "कॉपी हुआ",
+  "Valid pickup window": "गेट पास की वैध अवधि",
+  "Replace gate pass": "गेट पास बदलें",
+  "Revoke gate pass": "गेट पास निरस्त करें",
+  "This will invalidate the current gate pass. Continue?": "इससे मौजूदा गेट पास अमान्य होगा। जारी रखें?",
+  "Could not copy. Select the token and copy it.": "कॉपी नहीं हुआ। टोकन चुनकर कॉपी करें।",
+  "Billed quantity": "बिल की मात्रा",
+  "Loaded": "लदा वजन",
+  "Loaded weight differs from approved quantity": "लदा वजन स्वीकृत मात्रा से अलग है",
+  "Admin override required.": "एडमिन की विशेष अनुमति आवश्यक है।",
+  "Weight variance reason": "वजन के अंतर का कारण",
+  "Approve weight variance": "वजन के अंतर को स्वीकृत करें",
+  "Pickup weight tolerance (%)": "उठान के वजन में स्वीकार्य अंतर (%)",
+  "Optional receipt number": "रसीद नंबर (वैकल्पिक)",
+  "Required UTR / reference": "यूटीआर / संदर्भ आवश्यक",
+  "UPI photo required": "यूपीआई की फोटो आवश्यक है",
+  "Enter a non-negative price.": "शून्य या उससे अधिक मूल्य दर्ज करें।",
+  "Enter a gate token.": "गेट टोकन दर्ज करें।",
+  "Camera off": "कैमरा बंद",
+  "Camera permission is blocked. Allow camera access for this site, or type the gate token.": "कैमरे की अनुमति बंद है। इस साइट को कैमरे की अनुमति दें या गेट टोकन दर्ज करें।",
+  "No camera found on this device. Type the gate token instead.": "इस डिवाइस पर कैमरा नहीं मिला। गेट टोकन दर्ज करें।",
+  "Could not start the camera. Type the gate token instead.": "कैमरा शुरू नहीं हुआ। गेट टोकन दर्ज करें।",
+  "Already collected": "पहले ही उठाया गया",
+  "Do not load — cancelled": "लोड न करें — रद्द",
+  "Do not load — outside pickup window": "लोड न करें — वैध अवधि के बाहर",
+  "Do not load": "लोड न करें",
+  "View diff": "बदलाव देखें",
+  "Cancelled — nothing due": "रद्द — कुछ बकाया नहीं",
+  "PAID IN FULL": "भुगतान पूर्ण",
+  "Receipts attributed to the order owner": "प्राप्त राशि ऑर्डर के बिक्री प्रतिनिधि के अनुसार",
+  "Export dues by farmer": "किसान के अनुसार बकाया निर्यात करें",
+  "order": "ऑर्डर",
+  "Weights by pickup date · receipts by payment date · current balances for selected orders. Rejected and cancelled orders excluded.": "वजन उठान तारीख के अनुसार · प्राप्त राशि भुगतान तारीख के अनुसार · चयनित ऑर्डर का वर्तमान बकाया। अस्वीकृत और रद्द ऑर्डर शामिल नहीं हैं।",
+  "Open that farmer": "किसान का रिकॉर्ड खोलें",
+  "This mobile number is already registered.": "यह मोबाइल नंबर पहले से पंजीकृत है।",
+  "A save is already in progress.": "सहेजने की प्रक्रिया जारी है।"
+});
+
+Object.assign(hi, {'Sales rep':'बिक्री प्रतिनिधि','Status shows fulfillment first, then payment. Payment due filters collected orders with an unpaid balance.':'स्थिति पहले उठान और फिर भुगतान दिखाती है। भुगतान बकाया में उठाए गए और बकाया वाले ऑर्डर दिखते हैं।','Requested orders':'अनुरोधित ऑर्डर','Approved, awaiting collection':'स्वीकृत, उठान की प्रतीक्षा','Actual loaded weight on collected orders':'उठाए गए ऑर्डर का वास्तविक लदा वजन','Order unavailable in your book':'आपके खाते में यह ऑर्डर उपलब्ध नहीं है','Ask Ops or Admin to check the order owner.':'ऑर्डर का बिक्री प्रतिनिधि जानने के लिए ऑप्स या एडमिन से संपर्क करें।','Estimate — awaiting approval':'अनुमान — स्वीकृति की प्रतीक्षा','Minimum quantity must not exceed maximum quantity.':'न्यूनतम मात्रा अधिकतम मात्रा से अधिक नहीं हो सकती।'});
+const en: Record<string, string> = {
+  legalName: 'Legal name',
+  name: 'Brand name',
+  address: 'Address',
+  phone: 'Phone',
+  email: 'Email',
+  gstin: 'GSTIN',
+  pan: 'PAN',
+  logo: 'Logo',
+  bank: 'Bank details',
+  upi: 'UPI ID',
+  paymentNote: 'Payment note',
+  price: 'Default price (paise / kg)',
+  gst: 'GST (%)',
+  minKg: 'Minimum quantity (kg)',
+  maxKg: 'Maximum quantity (kg)',
+  orderPrefix: 'Order number prefix',
+  invoicePrefix: 'Invoice number prefix',
+  recipients: 'Invoice email recipients',
+  vehicle: 'Vehicle number',
+  vehicleType: 'Vehicle type',
+  driver: 'Driver name',
+  driverMobile: 'Driver mobile',
+  mobile: 'Mobile',
+  village: 'Village',
+  district: 'District',
+};
+
+type Lang = 'en' | 'hi';
+
+const initialLang: Lang =
+  typeof localStorage !== 'undefined' && localStorage.getItem('language') === 'hi' ? 'hi' : 'en';
+
+let currentLang: Lang = initialLang;
+const listeners = new Set<() => void>();
+
 void i18next.init({
-  lng: typeof localStorage !== 'undefined' ? localStorage.getItem('language') || 'en' : 'en',
+  lng: initialLang,
   fallbackLng: 'en',
-  resources: { hi: { translation: hi } },
+  resources: { en: { translation: en }, hi: { translation: hi } },
   interpolation: { escapeValue: false },
 });
 
-export const t = (text: string) => String(i18next.t(text));
+function notifyListeners() {
+  for (const listener of listeners) listener();
+}
+
+export const getLanguage = (): Lang => currentLang;
+
+export const isHindi = (): boolean => currentLang === 'hi';
+
+export const subscribeLanguage = (listener: () => void) => {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+};
+
+export const useLanguage = (): Lang =>
+  useSyncExternalStore(subscribeLanguage, getLanguage, () => 'en' as Lang);
+
+export const t = (text: string): string => {
+  const dict = currentLang === 'hi' ? hi : en;
+  if (Object.prototype.hasOwnProperty.call(dict, text)) return dict[text];
+  return String(i18next.t(text, { lng: currentLang }));
+};
+
 export const setLanguage = (useHindi: boolean) => {
-  void i18next.changeLanguage(useHindi ? 'hi' : 'en');
-  document.documentElement.lang = useHindi ? 'hi' : 'en';
+  const next: Lang = useHindi ? 'hi' : 'en';
+  currentLang = next;
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem('language', next);
+  }
+  if (typeof document !== 'undefined') {
+    document.documentElement.lang = next;
+  }
+  void i18next.changeLanguage(next);
+  notifyListeners();
 };

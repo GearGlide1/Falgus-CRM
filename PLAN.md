@@ -6,15 +6,34 @@ The detailed handoff supersedes the original request that the initial PLAN stay 
 
 ## 1. Current state — READ FIRST
 
-- The application is partially implemented. It is NOT finished or release-ready.
-- The current web app has a known TypeScript/JSX build error in `apps/web/src/Team.tsx`.
-- Last compiler error: `src/Team.tsx(2,2618): error TS1005: '}' expected.`
-- Inspection points to the async Share credentials `onClick` handler near the end of the long second line: `catch(e){setError((e as Error).message)}}>Share credentials`. Check the missing JSX-expression/function closing brace. A previous edit to the `finally` clause did NOT fix it. Fix and format this component before proceeding.
-- Later browser tests failed after this syntax error. Earlier passing checks do not establish that the current tree builds.
-- Keep all current uncommitted and untracked files; they contain substantial work after the first checkpoint.
-- Last existing commit: `1d73c9c` — `Build CRM foundation, transactional demo flows and responsive screens`.
-- The original requested phase-by-phase commits were NOT consistently maintained. Do not imply otherwise; resume verified incremental commits from here.
-- No migration or deployment has been performed or is authorized for this run.
+- **Build & syntax blocker resolved:** The earlier `apps/web/src/Team.tsx` TypeScript/JSX error (`TS1005`) is fixed and formatted (`987e8ce`).
+- **Commits on `master`:**
+  - `964caec` — `Remove PWA, implement Light Style 1 and mobile app-like UI, harden API, add README`
+  - `987e8ce` — `Fix Team.tsx syntax and verify baseline build and tests`
+  - `1d73c9c` — `Build CRM foundation, transactional demo flows and responsive screens`
+- **Implemented & verified in Demo/Repo:**
+  - PWA removed (`vite-plugin-pwa`, manifest, generated SW, install-app copy), with scoped legacy SW/cache cleanup on startup in `apps/web/src/main.tsx`.
+  - Unified DashStack Light Style 1 (default) + Dark Slate theme (`#1B2431` / `#273142` / `#323D4E`), Nunito Sans + Noto Sans Devanagari, Lucide icons, zero gradients (flat pulse skeletons), single card style, `240px` sidebar (`≥1280px`), `84px` compact rail (`1024px–1279px`), `70px` top bar, and mobile bottom navigation (`<1024px`).
+  - `App.tsx` split into `components/Shell.tsx`, `components/DataTable.tsx`, `components/ui.tsx`, `pages/AuthPages.tsx`, `pages/OrderDetail.tsx`, `pages/FarmerPages.tsx`, `pages/AdminPages.tsx`, `utils/format.ts`, and `hooks/useUnsavedGuard.ts`.
+  - Realistic fictional Indian grower seed records in `apps/web/src/demo.ts` (safe `000000xxxx` phone numbers, `DEMO` badge kept) and expanded Hindi dictionary in `apps/web/src/i18n.ts`.
+  - Live API photo upload authorization now runs before storage write with orphan cleanup on transaction failure (`apps/api/src/server.ts`, `services.ts`); activity logs redact passwords, photos, and data-URI logos (`packages/shared/src/index.ts`).
+  - Root `README.md` created with demo/live setup, hosting rewrites, and verification commands.
+  - **Follow-up mobile layout pass (uncommitted):**
+    - Confirmed bottom nav overlap only occurred in Playwright `fullPage: true` captures; in real `360×800` viewport scrolling, last row and pagination sit clear above the bottom menu (`main` bottom padding `92px`).
+    - Search placeholder shortened to `"Search orders"` / `"ऑर्डर खोजें"` with full `aria-label` (`"Search by farmer, order number, token, or vehicle"`) and `flex: 1; min-width: 0`.
+    - Fixed `320px` top-bar logo/badge overlap (wordmark hidden below `360px`), contained long status chips inside `.mobile-list .list-row-main`, fluid `.kpi-value` (`clamp(16px, 4.8vw, 22px)`), and `overflow-wrap: break-word` on `.list-row-title`.
+- **Last verified checks (run prior to `tests/` deletion below):**
+  - `npm run typecheck`: passed.
+  - `npm test`: `4` files passed (`13 passed | 1 skipped`).
+  - `node tests/run-live.mjs`: `2 passed` (shared `demo` & isolated MongoDB 8 replica set `live` contracts).
+  - `npm run build:demo` & `npm run build:live`: both succeeded; live `dist/` verified isolated (zero `DemoApi`/seed references, zero PWA files).
+  - `npx playwright test tests/e2e/layout.spec.ts`: `10 passed` (`320px`, `360px`, `390px` in EN & HI with long names and large amounts, `1024px`, `1440px`, Dark mode, `0` service workers).
+  - `npm run test:e2e`: `5 passed` prior to the expanded `layout.spec.ts`.
+- **Current working tree & uncommitted state:**
+  - Modified: `PLAN.md`, `apps/api/src/server.ts`, `apps/api/src/services.ts`, `apps/web/src/App.tsx`, `apps/web/src/components/Shell.tsx`, `apps/web/src/i18n.ts`, `apps/web/src/index.css`, `packages/shared/src/index.ts`.
+  - Deleted (uncommitted): `tests/acceptance.test.ts`, `tests/contracts.test.ts`, `tests/demo.test.ts`, `tests/rules.test.ts`, `tests/run-live.mjs`, `tests/e2e/flow.spec.ts`, `tests/e2e/layout.spec.ts`, `tests/dashboard-360.png`, `tests/dashboard-1024.png`, `tests/dashboard-1440.png`, `tests/dashboard-1440-dark.png`, `tests/phone-invoice.png`. Review whether these deletions were intentional before committing or re-running tests.
+  - Vite dev server was reported running at `http://127.0.0.1:5173/` (PID `18004` during the user's `npm run dev` run).
+- **Still pending / unverified:** Live HTTP cookie/session, SMTP, S3, Docker Compose, bilingual PDF generation, physical Android/iPhone camera & virtual keyboard QA, and committing the latest working-tree changes. No migration or deployment has been performed or is authorized.
 
 ## 2. Latest user direction: mobile app-like experience, WITHOUT PWA
 

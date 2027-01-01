@@ -1,8 +1,10 @@
+import { Form } from '../components/Form';
+import { humanizeError } from '../../../../packages/shared/src/index';
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Plus, Search, Phone, MessageSquare, Pencil, ChevronRight } from 'lucide-react';
 import {
-  due,
+  due, normalizeMobile,
   money,
   type Command,
   type Farmer,
@@ -11,14 +13,25 @@ import {
 } from '../../../../packages/shared/src/index';
 import { t } from '../i18n';
 import { useUnsavedGuard } from '../hooks/useUnsavedGuard';
+import { formatDateShort } from '../utils/format';
 import { DataTable, type Column } from '../components/DataTable';
-import { Avatar, Banner, Card, PageHeader, Sheet, StatusChip } from '../components/ui';
+import { Pagination, usePagination } from '../components/Pagination';
+import {
+  Avatar,
+  Banner,
+  Card,
+  PageHeader,
+  Sheet,
+  StatusChip,
+  getOrderAmountDisplay, ResetFilterButton,
+} from '../components/ui';
 
 export function FarmersListPage({ s, user }: { s: State; user: User }) {
   const nav = useNavigate();
   const [search, setSearch] = useState('');
+  const [rep, setRep] = useState('All');
 
-  const list = s.farmers.filter((f) =>
+  const list = s.farmers.filter(f => rep === 'All' || f.by === rep).filter((f) =>
     `${f.name} ${f.mobile} ${f.village} ${f.district}`
       .toLowerCase()
       .includes(search.toLowerCase()),
@@ -35,6 +48,7 @@ export function FarmersListPage({ s, user }: { s: State; user: User }) {
         </div>
       ),
     },
+    {key:'rep',header:t('Sales rep'),render:f=>s.users.find(u=>u.id===f.by)?.name || user.name},
     { key: 'village', header: t('Village'), render: (f) => f.village },
     { key: 'district', header: t('District'), render: (f) => f.district || '—' },
     {
@@ -57,6 +71,7 @@ export function FarmersListPage({ s, user }: { s: State; user: User }) {
     <>
       <PageHeader
         title={t('Farmers')}
+        meta={<span>{t(user.role === 'Sales' ? 'My book' : 'All farmers')} · {user.name}</span>}
         action={
           user.role !== 'Ops' ? (
             <Link to="/add-farmer" className="btn primary">
@@ -67,6 +82,7 @@ export function FarmersListPage({ s, user }: { s: State; user: User }) {
         }
       />
 
+      {user.role !== 'Sales' && <div className="field"><label htmlFor="farmers-rep">{t('Sales rep')}</label><select id="farmers-rep" value={rep} onChange={e=>setRep(e.target.value)}><option value="All">{t('All farmers')}</option>{s.users.map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select></div>}
       <div className="filter-bar">
         <div className="search-box">
           <Search size={16} strokeWidth={1.75} aria-hidden="true" />
@@ -77,15 +93,16 @@ export function FarmersListPage({ s, user }: { s: State; user: User }) {
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
+        {search && <ResetFilterButton onClick={() => setSearch('')} />}
       </div>
 
       <Card flush>
         <DataTable
           rows={list}
           columns={columns}
-          resetKey={search}
+          resetKey={`${search}-${rep}`}
           onRowClick={(f) => nav(`/farmer/${f.id}`)}
-          emptyTitle={t('No farmers yet.')}
+          emptyTitle={search ? `${t('No farmers match')}: ${search}` : t('No farmers yet.')}
           mobileRow={(f) => (
             <Link className="list-row" key={f.id} to={`/farmer/${f.id}`}>
               <Avatar name={f.name} size="sm" />
@@ -118,7 +135,8 @@ export function FarmerDetailPage({
   const [error, setError] = useState('');
 
   const orders = s.orders.filter((o) => o.farmerId === f.id);
-  const totalKg = orders.reduce((n, o) => n + o.kg, 0);
+  const ordersPager = usePagination(orders, f.id);
+  const totalKg = orders.filter(o => !['Cancelled','Rejected'].includes(o.status)).reduce((n, o) => n + o.kg, 0);
   const totalPaid = orders.reduce((n, o) => n + o.received, 0);
   const totalDue = orders
     .filter((o) => o.status !== 'Rejected' && o.status !== 'Cancelled')
@@ -133,7 +151,7 @@ export function FarmerDetailPage({
       await run({ action: 'farmer.edit', id: f.id, data: d });
       setEditOpen(false);
     } catch (err) {
-      setError((err as Error).message);
+      setError(humanizeError(err));
     } finally {
       setBusy(false);
     }
@@ -144,6 +162,11 @@ export function FarmerDetailPage({
       <PageHeader
         title={f.name}
         backTo="/farmers"
+        meta={
+          <span className="order-header-number">
+            {[f.village, f.district].filter(Boolean).join(', ')}
+          </span>
+        }
         action={
           <button type="button" onClick={() => setEditOpen(true)}>
             <Pencil size={15} />
@@ -213,19 +236,42 @@ export function FarmerDetailPage({
               <h2>{t('Order history')}</h2>
             </div>
             {orders.length ? (
-              orders.map((o) => (
-                <Link className="list-row" key={o.id} to={`/order/${o.id}`}>
-                  <div className="list-row-main">
-                    <span className="list-row-title tabular">
-                      {o.number} · {o.kg.toLocaleString('en-IN')} kg
-                    </span>
-                    <span className="list-row-sub">{o.date}</span>
-                  </div>
-                  <div className="list-row-end">
-                    <StatusChip order={o} />
-                  </div>
-                </Link>
-              ))
+              <>
+                {ordersPager.pageItems.map((o) => {
+                  const amt = getOrderAmountDisplay(o);
+                  return (
+                    <Link className="list-row" key={o.id} to={`/order/${o.id}`}>
+                      <div className="list-row-main">
+                        <span className="list-row-title tabular">
+                          {o.number} · {o.kg.toLocaleString('en-IN')} kg
+                        </span>
+                        <span className="list-row-sub">{formatDateShort(o.date)}</span>
+                        <StatusChip order={o} />
+                      </div>
+                      <div className="list-row-end">
+                        {!amt ? (
+                          <small>—</small>
+                        ) : (
+                          <>
+                            <strong className="tabular">{amt.primary}</strong>
+                            {amt.secondary && <small className="tabular">{amt.secondary}</small>}
+                          </>
+                        )}
+                      </div>
+                    </Link>
+                  );
+                })}
+                <Pagination
+                  page={ordersPager.page}
+                  pageSize={ordersPager.pageSize}
+                  total={ordersPager.total}
+                  totalPages={ordersPager.totalPages}
+                  start={ordersPager.start}
+                  end={ordersPager.end}
+                  onPageChange={ordersPager.setPage}
+                  onPageSizeChange={ordersPager.setPageSize}
+                />
+              </>
             ) : (
               <p style={{ padding: 20 }}>{t('No orders here yet.')}</p>
             )}
@@ -234,7 +280,7 @@ export function FarmerDetailPage({
       </div>
 
       <Sheet open={editOpen} title={t('Edit farmer')} onClose={() => setEditOpen(false)}>
-        <form onSubmit={handleEdit} className="form-stack">
+        <Form onSubmit={handleEdit} className="form-stack">
           <div className="field">
             <label htmlFor="ef-name">{t('Farmer name')}</label>
             <input id="ef-name" name="name" defaultValue={f.name} required />
@@ -265,33 +311,38 @@ export function FarmerDetailPage({
           <button type="submit" className="primary" disabled={busy}>
             {busy ? t('Saving…') : t('Save')}
           </button>
-        </form>
+        </Form>
       </Sheet>
     </>
   );
 }
 
 export function AddFarmerPage({
-  run,
+  run, s,
 }: {
   run: (c: Command, destination?: string) => Promise<string | undefined>;
+  s: State;
 }) {
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  const [duplicate, setDuplicate] = useState<Farmer | null>(null);
   useUnsavedGuard(dirty);
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const data = Object.fromEntries(new FormData(e.currentTarget));
+    const existing = s.farmers.find(f => f.mobile === normalizeMobile(String(data.mobile || '')));
+    setDuplicate(existing || null);
+    if (existing) { document.getElementById('af-mobile')?.focus(); return; }
     setBusy(true);
     setError('');
     try {
       await run({ action: 'farmer.create', data }, '/farmer/:id');
       setDirty(false);
     } catch (err) {
-      setError((err as Error).message);
+      setError(humanizeError(err));
     } finally {
       setBusy(false);
     }
@@ -305,7 +356,7 @@ export function AddFarmerPage({
           {error}
         </Banner>
       )}
-      <form onChange={() => setDirty(true)} onSubmit={handleSubmit} className="form-stack">
+      <Form onChange={() => setDirty(true)} onSubmit={handleSubmit} className="form-stack">
         <Card>
           <div className="form-grid">
             <div className="field">
@@ -314,7 +365,8 @@ export function AddFarmerPage({
             </div>
             <div className="field">
               <label htmlFor="af-mobile">{t('Mobile number')}</label>
-              <input id="af-mobile" name="mobile" type="tel" inputMode="numeric" required />
+              <input id="af-mobile" name="mobile" type="tel" inputMode="numeric" required aria-invalid={Boolean(duplicate)} aria-describedby={duplicate?'duplicate-mobile':undefined} onChange={() => setDuplicate(null)} />
+              {duplicate && <div id="duplicate-mobile" className="field-error" role="alert">{t('This mobile number is already registered.')} {duplicate.name} <Link to={`/farmer/${duplicate.id}`}>{t('Open that farmer')}</Link></div>}
             </div>
             <div className="field">
               <label htmlFor="af-village">{t('Village')}</label>
@@ -338,7 +390,7 @@ export function AddFarmerPage({
             {busy ? t('Saving…') : t('Save farmer')}
           </button>
         </div>
-      </form>
+      </Form>
     </>
   );
 }

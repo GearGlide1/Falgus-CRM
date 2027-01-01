@@ -10,9 +10,10 @@ import {
   Search,
   SlidersHorizontal,
   ChevronRight,
+  ArrowRight,
 } from 'lucide-react';
 import {
-  money,
+  money, selectKpis, humanizeError,
   due,
   statuses,
   type Command,
@@ -20,8 +21,8 @@ import {
   type Role,
   type User,
 } from '../../../packages/shared/src/index';
-import { api, demo } from './api';
-import { setLanguage, t } from './i18n';
+import { api } from './api';
+import { setLanguage, t, useLanguage } from './i18n';
 import { exportCsv, formatDateShort } from './utils/format';
 import { Shell } from './components/Shell';
 import { DataTable, type Column } from './components/DataTable';
@@ -36,12 +37,13 @@ import {
   Sheet,
   Skeleton,
   StatusChip,
+  getOrderAmountDisplay,
 } from './components/ui';
 import NewOrder from './NewOrder';
 import PaymentLog from './PaymentLog';
 import Reports from './Reports';
 import Team from './Team';
-import { EntryPage, GateCheckView, NotFoundPage } from './pages/AuthPages';
+import { AuthLoadingScreen, EntryPage, GateCheckView, NotFoundPage } from './pages/AuthPages';
 import { OrderDetailPage, RecordPaymentPage, ReviewOrderPage } from './pages/OrderDetail';
 import { AddFarmerPage, FarmerDetailPage, FarmersListPage } from './pages/FarmerPages';
 import {
@@ -51,6 +53,8 @@ import {
   ProfilePage,
   SettingsPage,
 } from './pages/AdminPages';
+
+import { NavigationGuard, confirmLeave } from './hooks/useUnsavedGuard';
 
 const FOCUSED_PAGES = new Set(['new', 'add-farmer', 'pay', 'review']);
 
@@ -66,14 +70,25 @@ export default function App() {
   const [ready, setReady] = useState(false);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('All');
+  const [rep, setRep] = useState('All');
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [toast, setToast] = useState<{ tone: 'ok' | 'error' | 'info'; text: string } | null>(null);
-  const [hindi, setHindi] = useState(localStorage.getItem('language') === 'hi');
+  const lang = useLanguage();
+  const hindi = lang === 'hi';
   const [theme, setTheme] = useState<'light' | 'dark'>(
     localStorage.getItem('theme') === 'dark' ? 'dark' : 'light',
   );
 
-  const initialRole: Role = location.pathname === '/admin' ? 'Admin' : 'Sales';
+  const parts = location.pathname.split('/').filter(Boolean);
+  const page = parts[0] || 'home';
+  const id = parts[1];
+
+  const isAuthRoute =
+    location.pathname === '/' ||
+    page === 'login' ||
+    page === 'admin' ||
+    page === 'staff';
+  const isPublicRoute = isAuthRoute || page === 'gate';
 
   useEffect(() => {
     const update = () => setOnline(navigator.onLine);
@@ -89,22 +104,36 @@ export default function App() {
     api
       .me()
       .then(setUser)
+      .catch(e => setToast({tone:'error',text:humanizeError(e)}))
       .finally(() => setReady(true));
   }, []);
+
+  // Redirect unauthenticated users away from protected routes, and authenticated users away from auth routes
+  useEffect(() => {
+    if (!ready) return;
+    if (!user && !isPublicRoute) {
+      nav('/', { replace: true });
+    } else if (user && isAuthRoute) {
+      nav('/home', { replace: true });
+    }
+  }, [ready, user, isPublicRoute, isAuthRoute, nav]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem('theme', theme);
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute('content', theme === 'dark' ? '#1B2431' : '#F5F6FA');
+      const entryScreen = ready && !user;
+      meta.setAttribute(
+        'content',
+        entryScreen ? '#3262D7' : theme === 'dark' ? '#1B2431' : '#F5F6FA',
+      );
     }
-  }, [theme]);
+  }, [theme, ready, user]);
 
   useEffect(() => {
-    setLanguage(hindi);
-    localStorage.setItem('language', hindi ? 'hi' : 'en');
-  }, [hindi]);
+    document.documentElement.lang = lang;
+  }, [lang]);
 
   useEffect(() => {
     if (!toast) return;
@@ -130,30 +159,30 @@ export default function App() {
       qc.clear();
       setUser(null);
       setToast({ tone: 'error', text: 'Session expired. Please sign in again.' });
+      nav('/', { replace: true });
     }
-  }, [error, qc]);
+  }, [error, qc, nav]);
 
-  const parts = location.pathname.split('/').filter(Boolean);
-  const page = parts[0] || 'home';
-  const id = parts[1];
-
-  async function login(r: Role, mobile?: string, password?: string) {
-    setUser(await api.login(r, mobile, password));
-    nav('/home');
+  async function login(r: Role, mobile: string, password: string) {
+    const authenticated = await api.login(r, mobile, password);
+    setUser(authenticated);
+    nav('/home', { replace: true });
   }
 
   async function logout() {
+    if (!confirmLeave()) return;
     await api.logout();
+    window.dispatchEvent(new Event('crm:saved'));
     qc.clear();
     setUser(null);
-    nav('/');
+    nav('/', { replace: true });
   }
 
   async function run(c: Command, destination?: string): Promise<string | undefined> {
-    if (!online && !demo) {
+    if (!online) {
       throw Error(t('Offline · Reconnect before saving.'));
     }
-    if (pending.current) return undefined;
+    if (pending.current) throw Error(t('A save is already in progress.'));
     pending.current = true;
     const signature = JSON.stringify([c.action, c.id, c.data]);
     const key = requestKeys.current.get(signature) || crypto.randomUUID();
@@ -162,40 +191,50 @@ export default function App() {
       const result = await api.execute({ ...c, key });
       requestKeys.current.delete(signature);
       await qc.invalidateQueries({ queryKey: ['state'] });
+      window.dispatchEvent(new Event('crm:saved'));
       setToast({ tone: 'ok', text: t('Saved successfully') });
       if (destination) nav(destination.replace(':id', result));
       return result;
     } catch (e) {
-      setToast({ tone: 'error', text: (e as Error).message });
-      throw e;
+      throw new Error(humanizeError(e));
     } finally {
       pending.current = false;
     }
   }
 
   if (!ready) {
-    return (
-      <div style={{ padding: 24 }}>
-        <Skeleton height={240} />
-      </div>
-    );
+    return <AuthLoadingScreen />;
   }
 
   if (!user) {
+    const entryView: 'welcome' | 'admin-login' | 'staff-login' | 'gate' =
+      page === 'gate'
+        ? 'gate'
+        : page === 'admin' || (page === 'login' && id === 'admin')
+          ? 'admin-login'
+          : page === 'staff' || page === 'login'
+            ? 'staff-login'
+            : 'welcome';
+
     return (
       <EntryPage
-        page={page}
+        view={entryView}
+        initialToken={entryView === 'gate' ? id : undefined}
+        online={online}
         hindi={hindi}
-        initialRole={initialRole}
-        onToggleLanguage={() => setHindi((v) => !v)}
+        onToggleLanguage={() => setLanguage(!hindi)}
         onLogin={login}
         bannerMessage={toast?.tone === 'error' ? toast.text : undefined}
       />
     );
   }
 
+  if (user && isAuthRoute) {
+    return <AuthLoadingScreen />;
+  }
+
   const toggleTheme = () => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
-  const toggleLanguage = () => setHindi((prev) => !prev);
+  const toggleLanguage = () => setLanguage(!hindi);
   const focused = FOCUSED_PAGES.has(page);
 
   const restrictedCard = (
@@ -243,19 +282,13 @@ export default function App() {
     const query = search.trim().toLowerCase();
     const list = s.orders.filter(
       (o) =>
+        (rep === 'All' || o.by === rep) &&
         (filter === 'All' ||
           (filter === 'Payment due' ? o.status === 'Picked up' && due(o) > 0 : o.status === filter)) &&
         (!query || `${o.farmerName} ${o.number} ${o.token} ${o.vehicle}`.toLowerCase().includes(query)),
     );
 
-    const awaitingCount = s.orders.filter((o) => o.status === 'Requested').length;
-    const approvedCount = s.orders.filter((o) => o.status === 'Approved').length;
-    const pickedKg = s.orders
-      .filter((o) => o.status === 'Picked up')
-      .reduce((n, o) => n + (o.loadedKg || 0), 0);
-    const outstanding = s.orders
-      .filter((o) => o.status === 'Picked up')
-      .reduce((n, o) => n + due(o), 0);
+    const {awaitingApproval:awaitingCount,approvedCount,pickedUpKg:pickedKg,dueAmount:outstanding,dueOrderCount}=selectKpis(list);
 
     const columns: Column<Order>[] = [
       {
@@ -278,6 +311,7 @@ export default function App() {
           </div>
         ),
       },
+      {key:'rep',header:t('Sales rep'),render:o => s.users.find(u => u.id === o.by)?.name || user.name},
       {
         key: 'qty',
         header: t('Quantity'),
@@ -294,14 +328,18 @@ export default function App() {
         render: (o) => <StatusChip order={o} />,
       },
       {
-        key: 'due',
-        header: t('Balance due'),
-        render: (o) =>
-          o.status === 'Rejected' || o.status === 'Cancelled' ? (
-            <small>—</small>
-          ) : (
-            <strong className="tabular">{money(due(o))}</strong>
-          ),
+        key: 'amount',
+        header: t('Amount'),
+        render: (o) => {
+          const amt = getOrderAmountDisplay(o);
+          if (!amt) return <small>—</small>;
+          return (
+            <div className="amount-cell">
+              <strong className="tabular">{amt.primary}</strong>
+              {amt.secondary && <small className="tabular">{amt.secondary}</small>}
+            </div>
+          );
+        },
       },
       {
         key: 'go',
@@ -315,6 +353,7 @@ export default function App() {
       <>
         <PageHeader
           title={t('Orders')}
+          meta={<span>{t(user.role === 'Sales' ? 'My book' : 'All orders')} · {user.name} · {t('Order numbers are unique identifiers.')}</span>}
           action={
             user.role !== 'Ops' ? (
               <Link to="/new" className="btn primary">
@@ -325,39 +364,81 @@ export default function App() {
           }
         />
 
+        {user.role === 'Ops' &&
+          (awaitingCount > 0 ? (
+            <button
+              type="button"
+              className="ops-hero-banner"
+              onClick={() => {
+                setFilter('Requested');
+                setSearch('');
+                document.getElementById('orders-list')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }}
+            >
+              <div className="ops-hero-icon" aria-hidden="true">
+                <Clock size={24} strokeWidth={1.75} />
+              </div>
+              <div className="ops-hero-copy">
+                <span className="ops-hero-count tabular">{awaitingCount}</span>
+                <span className="ops-hero-title">
+                  {awaitingCount === 1
+                    ? t('order awaiting approval')
+                    : t('orders awaiting approval')}
+                </span>
+                <span className="ops-hero-sub">{t('Review pending orders')}</span>
+              </div>
+              <span className="ops-hero-cta" aria-hidden="true">
+                <ArrowRight size={20} strokeWidth={2} />
+              </span>
+            </button>
+          ) : (
+            <div className="ops-hero-banner ops-hero-caught-up" role="status">
+              <div className="ops-hero-icon" aria-hidden="true">
+                <CheckCircle2 size={24} strokeWidth={1.75} />
+              </div>
+              <div className="ops-hero-copy">
+                <span className="ops-hero-title">{t('All caught up')}</span>
+                <span className="ops-hero-sub">{t('No orders waiting for approval.')}</span>
+              </div>
+            </div>
+          ))}
+
+        <p className="scope-note">{t(filter !== 'All' || search || rep !== 'All' ? 'Totals for filtered orders' : 'Totals for all orders in this book')}</p>
         <div className="kpi-grid">
           <KpiCard
             label={t('Awaiting approval')}
+            meta={t('Requested orders')}
             value={awaitingCount}
-            meta={t('Across visible orders')}
             icon={<Clock size={22} strokeWidth={1.75} />}
           />
           <KpiCard
             label={t('Approved orders')}
+            meta={t('Approved, awaiting collection')}
             value={approvedCount}
-            meta={t('Across visible orders')}
             icon={<CheckCircle2 size={22} strokeWidth={1.75} />}
           />
           <KpiCard
             label={t('Compost picked up')}
+            meta={t('Actual loaded weight on collected orders')}
             value={`${pickedKg.toLocaleString('en-IN')} kg`}
-            meta={t('Across visible orders')}
             icon={<Truck size={22} strokeWidth={1.75} />}
           />
           <KpiCard
             label={t('Outstanding balance')}
+            meta={`${dueOrderCount} ${t('orders · approved and collected')}`}
             value={money(outstanding)}
-            meta={t('Across visible orders')}
             icon={<Wallet size={22} strokeWidth={1.75} />}
           />
         </div>
 
-        <div className="filter-bar">
+        {user.role !== 'Sales' && <div className="field"><label htmlFor="orders-rep">{t('Sales rep')}</label><select id="orders-rep" value={rep} onChange={e=>setRep(e.target.value)}><option value="All">{t('All orders')}</option>{s.users.map(u=><option key={u.id} value={u.id}>{u.id===user.id?`${t('My book')} · `:''}{u.name}</option>)}</select></div>}
+        <small>{t('Status shows fulfillment first, then payment. Payment due filters collected orders with an unpaid balance.')}</small>
+        <div id="orders-list" className="filter-bar">
           <div className="search-box">
             <Search size={16} strokeWidth={1.75} aria-hidden="true" />
             <input
-              aria-label={t('Search orders')}
-              placeholder={t('Search farmer, token, or vehicle')}
+              aria-label={t('Search by farmer, order number, token, or vehicle')}
+              placeholder={t('Search orders')}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
@@ -385,34 +466,37 @@ export default function App() {
           <DataTable
             rows={list}
             columns={columns}
-            resetKey={`${search}-${filter}`}
+            resetKey={`${search}-${filter}-${rep}`}
             onRowClick={(o) => nav(`/order/${o.id}`)}
             emptyTitle={filter !== 'All' || search ? t('No orders match your filters.') : t('No orders here yet.')}
             emptyDescription={
               filter !== 'All' || search ? t('Try clearing your search or status filter.') : undefined
             }
-            mobileRow={(o) => (
-              <Link className="list-row" key={o.id} to={`/order/${o.id}`}>
-                <Avatar name={o.farmerName} size="sm" />
-                <div className="list-row-main">
-                  <span className="list-row-title">{o.farmerName}</span>
-                  <span className="list-row-sub tabular">
-                    {o.kg.toLocaleString('en-IN')} kg · {formatDateShort(o.date)}
-                  </span>
-                  <StatusChip order={o} />
-                </div>
-                <div className="list-row-end">
-                  {o.status === 'Rejected' || o.status === 'Cancelled' ? (
-                    <small>—</small>
-                  ) : (
-                    <>
-                      <strong className="tabular">{money(due(o))}</strong>
-                      <small>{due(o) > 0 ? t('due') : t('Paid')}</small>
-                    </>
-                  )}
-                </div>
-              </Link>
-            )}
+            mobileRow={(o) => {
+              const amt = getOrderAmountDisplay(o);
+              return (
+                <Link className="list-row" key={o.id} to={`/order/${o.id}`}>
+                  <Avatar name={o.farmerName} size="sm" />
+                  <div className="list-row-main">
+                    <span className="list-row-title">{o.farmerName}</span>
+                    <span className="list-row-sub tabular">
+                      {o.kg.toLocaleString('en-IN')} kg · {formatDateShort(o.date)}
+                    </span>
+                    <StatusChip order={o} />
+                  </div>
+                  <div className="list-row-end">
+                    {!amt ? (
+                      <small>—</small>
+                    ) : (
+                      <>
+                        <strong className="tabular">{amt.primary}</strong>
+                        {amt.secondary && <small className="tabular">{amt.secondary}</small>}
+                      </>
+                    )}
+                  </div>
+                </Link>
+              );
+            }}
           />
         </Card>
 
@@ -452,7 +536,7 @@ export default function App() {
   } else if (page === 'farmers') {
     body = <FarmersListPage s={s} user={user} />;
   } else if (page === 'add-farmer') {
-    body = user.role === 'Ops' ? restrictedCard : <AddFarmerPage run={run} />;
+    body = user.role === 'Ops' ? restrictedCard : <AddFarmerPage run={run} s={s} />;
   } else if (page === 'farmer') {
     const f = s.farmers.find((x) => x.id === id);
     body = f ? (
@@ -463,23 +547,29 @@ export default function App() {
       </Card>
     );
   } else if (page === 'new') {
-    body = user.role === 'Ops' ? restrictedCard : <NewOrder s={s} run={run} />;
+    body = user.role === 'Ops' ? restrictedCard : <NewOrder s={s} run={run} userId={user.id} />;
   } else if (page === 'gate') {
-    body = user.role === 'Sales' ? restrictedCard : <GateCheckView online={online} />;
+    body = user.role === 'Sales' ? restrictedCard : <GateCheckView online={online} initialToken={id} />;
   } else if (page === 'order') {
     const o = s.orders.find((x) => x.id === id);
-    body = o ? <OrderDetailPage o={o} s={s} user={user} run={run} /> : <NotFoundPage />;
+    body = o ? <OrderDetailPage key={o.id} o={o} s={s} user={user} run={run} /> : <Card><EmptyState title={t('Order unavailable in your book')} description={t('Ask Ops or Admin to check the order owner.')} /></Card>;
   } else if (page === 'review') {
     const o = s.orders.find((x) => x.id === id);
     body =
-      user.role === 'Sales' ? restrictedCard : o ? <ReviewOrderPage o={o} run={run} /> : <NotFoundPage />;
+      user.role === 'Sales' ? (
+        restrictedCard
+      ) : o ? (
+        <ReviewOrderPage key={o.id} o={o} settings={s.settings} run={run} activityDates={new Set(s.orders.map((x) => x.date))} />
+      ) : (
+        <NotFoundPage />
+      );
   } else if (page === 'pay') {
     const o = s.orders.find((x) => x.id === id);
     body =
       user.role === 'Sales' ? (
         restrictedCard
       ) : o ? (
-        <RecordPaymentPage o={o} run={run} />
+        <RecordPaymentPage key={o.id} o={o} run={run} />
       ) : (
         <NotFoundPage />
       );
@@ -504,14 +594,6 @@ export default function App() {
         onToggleTheme={toggleTheme}
         onToggleLanguage={toggleLanguage}
         onLogout={logout}
-        onResetDemo={
-          demo
-            ? async () => {
-                await api.reset?.();
-                await logout();
-              }
-            : undefined
-        }
       />
     );
   } else if (page === 'invoice') {
@@ -536,11 +618,10 @@ export default function App() {
       }}
       onLogout={logout}
     >
+      <NavigationGuard />
       {!online && (
         <Banner tone="warn">
-          {demo
-            ? t('Offline · Demo data is saved on this device.')
-            : t('Offline · Reconnect before saving.')}
+          {t('Offline · Reconnect before saving.')}
         </Banner>
       )}
       {toast && (

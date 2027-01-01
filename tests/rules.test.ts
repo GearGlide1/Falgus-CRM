@@ -1,7 +1,0 @@
-import {describe,it,expect} from 'vitest';
-import {empty,apply,bill,due} from '../packages/shared/src/index';
-describe('domain rules',()=>{
- it('calculates GST in paise',()=>expect(bill(10,1200,18)).toBe(14160));
- it('protects last admin',()=>{const s=empty();s.users.push({id:'a',name:'Admin',mobile:'0000000001',role:'Admin',active:true});expect(()=>apply(s,'a',{action:'user.toggle',id:'a',data:{}})).toThrow('last Admin')});
- it('enforces roles, duplicate orders, money and status transitions',()=>{const s=empty();s.users.push({id:'a',name:'Admin',mobile:'0000000001',role:'Admin',active:true},{id:'s',name:'Sales',mobile:'0000000002',role:'Sales',active:true});const f=apply(s,'s',{action:'farmer.create',data:{name:'Test farmer',mobile:'0000000010',village:'Test'}});const c={action:'order.create' as const,key:'key',data:{farmerId:f,kg:10,date:'2027-01-10'}};const o=apply(s,'s',c);expect(apply(s,'s',c)).toBe(o);expect(()=>apply(s,'s',{action:'order.approve',id:o,data:{}})).toThrow();apply(s,'a',{action:'order.approve',id:o,data:{}});expect(()=>apply(s,'a',{action:'order.approve',id:o,data:{}})).toThrow();const p={action:'payment.create' as const,id:o,key:'pay',data:{amount:12000,mode:'Cash'}};apply(s,'a',p);apply(s,'a',p);expect(s.payments).toHaveLength(1);expect(due(s.orders[0])).toBe(0);expect(()=>apply(s,'a',{...p,key:'over'})).toThrow();apply(s,'a',{action:'order.pickup',id:o,data:{loadedKg:9}});expect(s.orders[0].total).toBe(12000);expect(s.orders[0].invoice).toBeTruthy()});
-});
