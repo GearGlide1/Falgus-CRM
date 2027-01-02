@@ -139,7 +139,8 @@ https://crm.example.com,https://falgus-crm-git-main-account.vercel.app
 
 Invoice PDFs and bulk Excel exports are generated on the API server (`apps/api/src/invoices.ts`):
 
-- PDFs use Playwright Chromium with bundled Nunito Sans and Noto Sans Devanagari fonts.
+- PDFs are generated server-side with `@react-pdf/renderer` and bundled static Nunito Sans and Noto Sans Devanagari TTF fonts (`assets/fonts/`), with no headless browser or Docker required.
+- Playwright is retained strictly as a `devDependency` for automated E2E tests (`npm run test:e2e`) and is not installed or used on Render.
 - Excel workbooks use `exceljs` and are generated on demand with no temporary files stored on disk.
 - Photo/screenshot uploads and legacy S3/SMTP helpers (`apps/api/src/services.ts`) have been removed because they are no longer wired into the live server.
 

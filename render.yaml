@@ -2,7 +2,7 @@ services:
   - type: web
     name: falgus-api
     runtime: node
-    buildCommand: npm install && npx playwright install --with-deps chromium
+    buildCommand: npm install
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:

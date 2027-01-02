@@ -2543,6 +2543,36 @@ button.cal-day.cal-day-selected .cal-day-dot {
   margin-top: 4px;
 }
 
+.invoice-pdf-preview {
+  margin-top: 12px;
+  padding-top: 16px;
+  border-top: 1px solid #e4e7ed;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.invoice-pdf-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.invoice-pdf-preview-head .invoice-subheading {
+  margin-bottom: 0;
+}
+
+.invoice-pdf-frame {
+  width: 100%;
+  height: 70vh;
+  min-height: 460px;
+  border: 1px solid #d5d8e0;
+  border-radius: 8px;
+  background: #f5f6fa;
+}
+
 .invoice-actions {
   display: flex;
   flex-wrap: wrap;

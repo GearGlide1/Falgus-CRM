@@ -1,1 +1,1 @@
-{"name":"@falgus/api","version":"1.0.0","private":true,"type":"module"}
+{"name":"@falgus/api","version":"1.0.0","private":true,"type":"module","dependencies":{"@react-pdf/renderer":"^4.9.2","react":"^19.3.1"},"devDependencies":{"@types/react":"^19.3.4"}}

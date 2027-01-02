@@ -13,8 +13,6 @@ export default function PublicInvoicePage({ token }: { token: string }) {
   const [payload, setPayload] = useState<PublicInvoicePayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ kind: 'expired' | 'invalid' | 'network'; message: string } | null>(null);
-  const [downloading, setDownloading] = useState(false);
-  const [downloadError, setDownloadError] = useState('');
 
   const load = useCallback(async () => {
     if (!token) {
@@ -53,25 +51,6 @@ export default function PublicInvoicePage({ token }: { token: string }) {
       window.clearTimeout(timer);
     };
   }, [load]);
-
-  async function handleDownload() {
-    if (!payload) return;
-    setDownloading(true);
-    setDownloadError('');
-    try {
-      const blob = await fetchPublicInvoicePdf(payload.pdfPath);
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `${payload.invoiceNumber}.pdf`;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (e) {
-      setDownloadError(humanizeError(e));
-    } finally {
-      setDownloading(false);
-    }
-  }
 
   return (
     <div className="public-invoice-shell">
@@ -140,9 +119,7 @@ export default function PublicInvoicePage({ token }: { token: string }) {
                 .join(', '),
               payments: payload.payments,
             }}
-            downloading={downloading}
-            downloadError={downloadError}
-            onDownload={() => void handleDownload()}
+            onFetchPdf={() => fetchPublicInvoicePdf(payload.pdfPath)}
           />
         ) : null}
       </main>

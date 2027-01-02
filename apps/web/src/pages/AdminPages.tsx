@@ -535,27 +535,6 @@ export function ActivityPage({ s }: { s: State }) {
 }
 
 export function InvoicePage({ o, s }: { o: Order; s: State }) {
-  const [downloading, setDownloading] = useState(false);
-  const [downloadError, setDownloadError] = useState('');
-
-  async function downloadInvoice() {
-    setDownloading(true);
-    setDownloadError('');
-    try {
-      const blob = await api.invoice(o.id);
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `${o.invoice!.number}.pdf`;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (e) {
-      setDownloadError(humanizeError(e));
-    } finally {
-      setDownloading(false);
-    }
-  }
-
   if (!o.invoice) return null;
   const farmer = s.farmers.find((f) => f.id === o.farmerId);
   const payments = s.payments.filter((p) => p.orderId === o.id);
@@ -594,9 +573,7 @@ export function InvoicePage({ o, s }: { o: Order; s: State }) {
             : '',
           payments,
         }}
-        downloading={downloading}
-        downloadError={downloadError}
-        onDownload={() => void downloadInvoice()}
+        onFetchPdf={() => api.invoice(o.id)}
       />
     </>
   );

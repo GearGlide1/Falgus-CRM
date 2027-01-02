@@ -1,5 +1,7 @@
-import { Download, Printer } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Download, ExternalLink, Eye, EyeOff, Printer } from 'lucide-react';
 import {
+  humanizeError,
   isRejectedStatus,
   money,
   orderStatusLabel,
@@ -60,14 +62,10 @@ function chipToneFor(data: InvoiceDocumentData): string {
 
 export function InvoiceDocument({
   data,
-  downloading = false,
-  downloadError = '',
-  onDownload,
+  onFetchPdf,
 }: {
   data: InvoiceDocumentData;
-  downloading?: boolean;
-  downloadError?: string;
-  onDownload: () => void;
+  onFetchPdf: () => Promise<Blob>;
 }) {
   const b = data.business;
   const subtotal = Math.round(data.kg * data.rate);
@@ -81,6 +79,151 @@ export function InvoiceDocument({
     t,
   );
   const rejected = isRejectedStatus(data.status);
+
+  const [busyAction, setBusyAction] = useState<'preview' | 'download' | 'print' | null>(null);
+  const [pdfError, setPdfError] = useState('');
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+
+  // Cache one exact server-generated PDF blob URL so preview, print, and download are identical
+  const cacheRef = useRef<{ key: string; url: string | null; promise: Promise<string> | null }>({
+    key: '',
+    url: null,
+    promise: null,
+  });
+  const printFrameRef = useRef<HTMLIFrameElement | null>(null);
+  const fetchPdfRef = useRef(onFetchPdf);
+  useEffect(() => {
+    fetchPdfRef.current = onFetchPdf;
+  }, [onFetchPdf]);
+
+  const cacheKey = `${data.invoiceNumber}|${data.revisedAt || ''}|${data.status}|${data.total}|${data.received}|${data.payments.length}`;
+
+  useEffect(() => {
+    if (cacheRef.current.key && cacheRef.current.key !== cacheKey) {
+      if (cacheRef.current.url) URL.revokeObjectURL(cacheRef.current.url);
+      cacheRef.current = { key: cacheKey, url: null, promise: null };
+      setPdfUrl(null);
+      setPreviewOpen(false);
+    } else if (!cacheRef.current.key) {
+      cacheRef.current.key = cacheKey;
+    }
+  }, [cacheKey]);
+
+  useEffect(() => {
+    return () => {
+      if (cacheRef.current.url) {
+        URL.revokeObjectURL(cacheRef.current.url);
+        cacheRef.current.url = null;
+      }
+      if (printFrameRef.current) {
+        printFrameRef.current.remove();
+        printFrameRef.current = null;
+      }
+    };
+  }, []);
+
+  const ensurePdfUrl = useCallback(async (): Promise<string> => {
+    if (cacheRef.current.key === cacheKey && cacheRef.current.url) {
+      return cacheRef.current.url;
+    }
+    if (cacheRef.current.key === cacheKey && cacheRef.current.promise) {
+      return cacheRef.current.promise;
+    }
+    const targetKey = cacheKey;
+    const promise = fetchPdfRef
+      .current()
+      .then((blob) => {
+        const url = URL.createObjectURL(blob);
+        if (cacheRef.current.key === targetKey) {
+          cacheRef.current.url = url;
+          setPdfUrl(url);
+        } else {
+          URL.revokeObjectURL(url);
+        }
+        return url;
+      })
+      .finally(() => {
+        if (cacheRef.current.key === targetKey) {
+          cacheRef.current.promise = null;
+        }
+      });
+    cacheRef.current = { key: targetKey, url: null, promise };
+    return promise;
+  }, [cacheKey]);
+
+  async function handleTogglePreview() {
+    if (previewOpen) {
+      setPreviewOpen(false);
+      return;
+    }
+    setBusyAction('preview');
+    setPdfError('');
+    try {
+      await ensurePdfUrl();
+      setPreviewOpen(true);
+    } catch (e) {
+      setPdfError(humanizeError(e));
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleDownload() {
+    setBusyAction('download');
+    setPdfError('');
+    try {
+      const url = await ensurePdfUrl();
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${data.invoiceNumber}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } catch (e) {
+      setPdfError(humanizeError(e));
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handlePrint() {
+    setBusyAction('print');
+    setPdfError('');
+    try {
+      const url = await ensurePdfUrl();
+      if (printFrameRef.current) {
+        printFrameRef.current.remove();
+        printFrameRef.current = null;
+      }
+      const frame = document.createElement('iframe');
+      frame.style.position = 'fixed';
+      frame.style.width = '0';
+      frame.style.height = '0';
+      frame.style.border = '0';
+      frame.style.opacity = '0';
+      frame.style.pointerEvents = 'none';
+      frame.setAttribute('aria-hidden', 'true');
+      frame.src = url;
+      frame.onload = () => {
+        try {
+          frame.contentWindow?.focus();
+          frame.contentWindow?.print();
+        } catch {
+          window.open(url, '_blank', 'noopener,noreferrer');
+        }
+      };
+      frame.onerror = () => {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      };
+      document.body.appendChild(frame);
+      printFrameRef.current = frame;
+    } catch (e) {
+      setPdfError(humanizeError(e));
+    } finally {
+      setBusyAction(null);
+    }
+  }
 
   return (
     <article className="invoice-paper">
@@ -255,20 +398,66 @@ export function InvoiceDocument({
         </section>
       )}
 
-      {/* 8. Print / Download PDF actions */}
-      {downloadError && (
+      {/* 8. Server-generated PDF Preview (identical bytes to print & download) */}
+      {previewOpen && pdfUrl && (
+        <section className="invoice-pdf-preview no-print" aria-label={t('PDF Preview')}>
+          <div className="invoice-pdf-preview-head">
+            <span className="invoice-subheading">{t('PDF Preview')}</span>
+            <a
+              href={pdfUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn-ghost btn-sm"
+            >
+              <ExternalLink size={14} />
+              {t('Open PDF in new tab')}
+            </a>
+          </div>
+          <iframe
+            src={pdfUrl}
+            title={`${data.invoiceNumber} PDF`}
+            className="invoice-pdf-frame"
+          />
+        </section>
+      )}
+
+      {/* 9. Preview / Download / Print PDF actions */}
+      {pdfError && (
         <div className="no-print">
-          <Banner tone="error">{downloadError}</Banner>
+          <Banner tone="error">{pdfError}</Banner>
         </div>
       )}
       <footer className="invoice-actions no-print">
-        <button type="button" className="btn" disabled={downloading} onClick={onDownload}>
-          <Download size={16} />
-          {t(downloading ? 'Loading' : 'Download PDF')}
+        <button
+          type="button"
+          className="btn"
+          disabled={busyAction !== null}
+          onClick={() => void handleTogglePreview()}
+        >
+          {previewOpen ? <EyeOff size={16} /> : <Eye size={16} />}
+          {busyAction === 'preview'
+            ? t('Loading PDF…')
+            : previewOpen
+              ? t('Hide PDF preview')
+              : t('Preview PDF')}
         </button>
-        <button type="button" className="primary" onClick={() => window.print()}>
+        <button
+          type="button"
+          className="btn"
+          disabled={busyAction !== null}
+          onClick={() => void handleDownload()}
+        >
+          <Download size={16} />
+          {busyAction === 'download' ? t('Loading') : t('Download PDF')}
+        </button>
+        <button
+          type="button"
+          className="primary"
+          disabled={busyAction !== null}
+          onClick={() => void handlePrint()}
+        >
           <Printer size={16} />
-          {t('Print / Save PDF')}
+          {busyAction === 'print' ? t('Loading PDF…') : t('Print / Save PDF')}
         </button>
       </footer>
     </article>
