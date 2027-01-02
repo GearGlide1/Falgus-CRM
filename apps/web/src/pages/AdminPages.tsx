@@ -1,4 +1,5 @@
 import { Form } from '../components/Form';
+import { api } from '../api';
 import { humanizeError } from '../../../../packages/shared/src/index';
 import { useState, type FormEvent } from 'react';
 import {
@@ -20,7 +21,8 @@ import {
 } from '../../../../packages/shared/src/index';
 import { t } from '../i18n';
 import { useUnsavedGuard } from '../hooks/useUnsavedGuard';
-import { dateGroupLabel, formatDateShort, formatIST } from '../utils/format';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
+import { dateGroupLabel, formatDateShort, formatIST, compressImageToDataUrl } from '../utils/format';
 import { formatActivityChange, getActivityTitle } from '../utils/activity';
 import { Pagination, usePagination } from '../components/Pagination';
 import {
@@ -226,19 +228,20 @@ export function SettingsPage({
 
   useUnsavedGuard(dirty);
 
-  function handleLogo(file?: File) {
+  async function handleLogo(file?: File) {
     if (!file) return;
     if (!['image/jpeg','image/png','image/webp'].includes(file.type)) {setError(t('Please choose a JPEG, PNG, or WebP image.'));return;}
     if (file.size > 5 * 1024 * 1024) {
       setError('Logo must be under 5 MB');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      setLogo(String(reader.result));
+    try {
+      const optimized = await compressImageToDataUrl(file, { maxSizeMB: 0.1, maxWidthOrHeight: 200, fileType: 'image/webp' });
+      setLogo(optimized);
       setDirty(true);
-    };
-    reader.readAsDataURL(file);
+    } catch (cause) {
+      setError(humanizeError(cause));
+    }
   }
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
@@ -399,6 +402,7 @@ export function SettingsPage({
 
 export function ActivityPage({ s }: { s: State }) {
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search);
   const [selected, setSelected] = useState<NonNullable<State['activityView']>[number] | null>(null);
 
   const source = s.activityView || [];
@@ -409,10 +413,10 @@ export function ActivityPage({ s }: { s: State }) {
       const title = getActivityTitle(a.action);
       return `${title} ${a.by} ${a.record}`
         .toLowerCase()
-        .includes(search.trim().toLowerCase());
+        .includes(debouncedSearch.trim().toLowerCase());
     });
 
-  const pager = usePagination(items, search.trim().toLowerCase());
+  const pager = usePagination(items, debouncedSearch.trim().toLowerCase());
 
   const grouped: { label: string; rows: typeof items }[] = [];
   for (const a of pager.pageItems) {
@@ -532,6 +536,27 @@ export function ActivityPage({ s }: { s: State }) {
 }
 
 export function InvoicePage({ o, s }: { o: Order; s: State }) {
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState('');
+
+  async function downloadInvoice() {
+    setDownloading(true);
+    setDownloadError('');
+    try {
+      const blob = await api.invoice(o.id);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${o.invoice!.number}.pdf`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      setDownloadError(humanizeError(e));
+    } finally {
+      setDownloading(false);
+    }
+  }
+
   if (!o.invoice) return null;
   const b = o.invoice.business;
   const farmer = s.farmers.find((f) => f.id === o.farmerId);
@@ -724,11 +749,12 @@ export function InvoicePage({ o, s }: { o: Order; s: State }) {
         )}
 
         {/* 8. Print / Save PDF action at the bottom */}
+        {downloadError && <div className="no-print"><Banner tone="error">{downloadError}</Banner></div>}
         <footer className="invoice-actions no-print">
-          <a className="btn" href={`/api/invoices/${o.id}`} target="_blank" rel="noreferrer">
+          <button type="button" className="btn" disabled={downloading} onClick={downloadInvoice}>
             <Download size={16} />
-            {t('Download PDF')}
-          </a>
+            {t(downloading ? 'Loading' : 'Download PDF')}
+          </button>
           <button type="button" className="primary" onClick={() => window.print()}>
             <Printer size={16} />
             {t('Print / Save PDF')}

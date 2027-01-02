@@ -380,7 +380,7 @@ export function OrderDetailPage({
                     rel="noreferrer"
                     href={buildWhatsappOrderLink(
                       o,
-                      o.invoice ? `${window.location.origin}/invoice/${o.id}` : undefined,
+                      o.invoice?.publicUrl,
                       s.farmers.find((f) => f.id === o.farmerId)?.mobile,
                     )}
                   >

@@ -13,6 +13,7 @@ import {
 } from '../../../../packages/shared/src/index';
 import { t } from '../i18n';
 import { useUnsavedGuard } from '../hooks/useUnsavedGuard';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { formatDateShort } from '../utils/format';
 import { DataTable, type Column } from '../components/DataTable';
 import { Pagination, usePagination } from '../components/Pagination';
@@ -29,12 +30,16 @@ import {
 export function FarmersListPage({ s, user }: { s: State; user: User }) {
   const nav = useNavigate();
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search);
   const [rep, setRep] = useState('All');
+  const orderCounts = new Map<string, number>();
+  for (const order of s.orders) orderCounts.set(order.farmerId, (orderCounts.get(order.farmerId) || 0) + 1);
+  const userNames = new Map(s.users.map((person) => [person.id, person.name]));
 
   const list = s.farmers.filter(f => rep === 'All' || f.by === rep).filter((f) =>
     `${f.name} ${f.mobile} ${f.village} ${f.district}`
       .toLowerCase()
-      .includes(search.toLowerCase()),
+      .includes(debouncedSearch.toLowerCase()),
   );
 
   const columns: Column<Farmer>[] = [
@@ -48,7 +53,7 @@ export function FarmersListPage({ s, user }: { s: State; user: User }) {
         </div>
       ),
     },
-    {key:'rep',header:t('Sales rep'),render:f=>s.users.find(u=>u.id===f.by)?.name || user.name},
+    {key:'rep',header:t('Sales rep'),render:f=>userNames.get(f.by) || user.name},
     { key: 'village', header: t('Village'), render: (f) => f.village },
     { key: 'district', header: t('District'), render: (f) => f.district || '—' },
     {
@@ -61,7 +66,7 @@ export function FarmersListPage({ s, user }: { s: State; user: User }) {
       header: t('Orders'),
       render: (f) => (
         <span className="tabular">
-          {s.orders.filter((o) => o.farmerId === f.id).length}
+          {orderCounts.get(f.id) || 0}
         </span>
       ),
     },

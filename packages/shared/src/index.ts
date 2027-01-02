@@ -3,7 +3,7 @@ export type Role='Sales'|'Ops'|'Admin';
 export type Status='Requested'|'Approved'|'Picked up'|'Rejected'|'Cancelled';
 export interface User {id:string;name:string;mobile:string;role:Role;active:boolean;passwordHash?:string;tokenVersion?:number;failedLogins?:number;lockedUntil?:string}
 export interface Farmer {id:string;name:string;mobile:string;village:string;address:string;district:string;by:string}
-export interface Order {id:string;number:string;farmerId:string;farmerName:string;by:string;kg:number;date:string;requestedKg:number;requestedDate:string;rate:number;gst:number;total:number;received:number;status:Status;key:string;token:string;remarks:string;vehicle:string;vehicleType:string;driver:string;driverMobile:string;varianceReason?:string;varianceApprovedBy?:string;loadedKg?:number;photo?:string;reason?:string;cancelledBy?:string;pickedAt?:string;invoice?:{number:string;business:Settings;revisedAt?:string}}
+export interface Order {id:string;number:string;farmerId:string;farmerName:string;by:string;kg:number;date:string;requestedKg:number;requestedDate:string;rate:number;gst:number;total:number;received:number;status:Status;key:string;token:string;remarks:string;vehicle:string;vehicleType:string;driver:string;driverMobile:string;varianceReason?:string;varianceApprovedBy?:string;loadedKg?:number;photo?:string;reason?:string;cancelledBy?:string;pickedAt?:string;invoice?:{number:string;business:Settings;revisedAt?:string;publicUrl?:string}}
 export interface Payment {id:string;orderId:string;amount:number;mode:string;reference:string;note:string;photo:string;by:string;at:string;key:string;reverses?:string}
 export interface Settings {name:string;legalName:string;address:string;phone:string;email:string;gstin:string;pan:string;logo:string;bank:string;upi:string;paymentNote:string;price:number;gst:number;minKg:number;maxKg:number;orderPrefix:string;invoicePrefix:string;recipients:string;pickupTolerancePct?:number}
 export interface ActivityChange {field:string;kind:'added'|'changed'|'removed';before?:string|number|boolean|null;after?:string|number|boolean|null}
@@ -26,7 +26,8 @@ export const autoPassword=(mobile:string)=>`${normalizeMobile(mobile)}@falgus`;
 export const normalizeToken=(value:string)=>{
  const raw=value.trim();
  const match=/\/gate\/([^/?#\s]+)/i.exec(raw);
- const extracted=match?decodeURIComponent(match[1]):raw;
+ let extracted=match?match[1]:raw;
+ try {extracted=decodeURIComponent(extracted)}catch{/* Treat malformed scans as an unknown token. */}
  return extracted.replace(/[\s-]/g,'').toUpperCase();
 };
 export function tokenWindow(date:string){const center=new Date(`${date}T00:00:00+05:30`).getTime();return {from:new Date(center-86400000).toISOString(),until:new Date(center+2*86400000).toISOString()}}
@@ -42,7 +43,7 @@ export const statuses:Status[]=['Requested','Approved','Picked up','Rejected','C
 export type Action='farmer.create'|'farmer.edit'|'order.create'|'order.edit'|'order.vehicle'|'order.approve'|'order.reject'|'order.cancel'|'order.pickup'|'payment.create'|'payment.edit'|'payment.reverse'|'price.set'|'settings.save'|'user.create'|'user.toggle'|'user.reset'|'order.token.rotate'|'order.token.revoke';
 export interface Command {action:Action;id?:string;data:Record<string,unknown>;key?:string}
 export interface Gate {name:string;kg:number;date:string;vehicle:string;verdict:string;farmerPhone?:string;driverPhone?:string;id?:string}
-export interface Api {login(role:Role,mobile:string,password:string):Promise<User>;logout():Promise<void>;me():Promise<User|null>;read():Promise<State>;execute(c:Command):Promise<string>;gate(token:string):Promise<Gate>;lookup(mobile:string):Promise<Pick<Farmer,'id'|'name'|'village'>|null>}
+export interface Api {invoice(id:string):Promise<Blob>;login(role:Role,mobile:string,password:string):Promise<User>;logout():Promise<void>;me():Promise<User|null>;read(signal?:AbortSignal):Promise<State>;execute(c:Command):Promise<string>;gate(token:string):Promise<Gate>;lookup(mobile:string):Promise<Pick<Farmer,'id'|'name'|'village'>|null>}
 export function check(v:unknown,m:string):asserts v {if(!v)throw Error(m)}
 export const phone=z.string().transform(normalizeMobile).pipe(z.string().regex(/^\d{10}$/,'Enter a 10-digit mobile number'));
 const text=z.string().trim(),required=z.string({error:'Required'}).trim().min(1,'Required'),qty=z.coerce.number().int('Enter whole kilograms').positive('Enter a quantity greater than zero').max(1000000),date=z.iso.date();
@@ -209,7 +210,7 @@ function buildActivityView(s:State):ActivityItem[] {
   return {by,at:ev.at,action:ev.action,record,changes};
  });
 }
-export function visible(s:State,u:User):State {const orders=s.orders.filter(o=>u.role!=='Sales'||o.by===u.id);const {counters:_,...rest}=s;return {...rest,users:s.users.filter(x=>u.role!=='Sales'||x.id===u.id).map(({passwordHash:__,tokenVersion:___,failedLogins:____,lockedUntil:_____,...x})=>x),farmers:s.farmers.filter(f=>u.role!=='Sales'||f.by===u.id),orders,payments:s.payments.filter(p=>orders.some(o=>o.id===p.orderId)),settings:u.role==='Admin'?s.settings:{...s.settings,recipients:''},activity:[],activityView:u.role==='Admin'?buildActivityView(s):[],emails:[]}}
+export function visible(s:State,u:User):State {const orders=s.orders.filter(o=>u.role!=='Sales'||o.by===u.id);const orderIds=new Set(orders.map(o=>o.id));const {counters:_,...rest}=s;return {...rest,users:s.users.filter(x=>u.role!=='Sales'||x.id===u.id).map(({passwordHash:__,tokenVersion:___,failedLogins:____,lockedUntil:_____,...x})=>x),farmers:s.farmers.filter(f=>u.role!=='Sales'||f.by===u.id),orders,payments:s.payments.filter(p=>orderIds.has(p.orderId)),settings:u.role==='Admin'?s.settings:{...s.settings,recipients:''},activity:[],activityView:u.role==='Admin'?buildActivityView(s):[],emails:[]}}
 export function gate(s:State,token:string,u?:User):Gate {
  const normalized=normalizeToken(token);
  check(normalized,'Enter a gate token.');
@@ -253,7 +254,7 @@ export function apply(s:State,userId:string,c:Command):string {
  case 'settings.save':{admin();const v=z.object({name:required,legalName:required,address:text,phone:text,email:text,gstin:text,pan:text,logo:text,bank:text,upi:text,paymentNote:text,price:z.number().int().nonnegative(),gst:z.number().min(0).max(100),minKg:qty,maxKg:qty,pickupTolerancePct:z.coerce.number().min(0).max(100).default(2),orderPrefix:required,invoicePrefix:required,recipients:text.default('')}).parse(d);check(v.minKg<=v.maxKg,'Invalid quantity limits');if(v.price!==s.settings.price)s.prices.push({price:v.price,by:u.id,at:now});s.settings=v;break}
  case 'user.create':{admin();const v=z.object({name:required,mobile:phone,role:z.enum(['Sales','Ops','Admin'])}).parse(d);check(!s.users.some(x=>x.mobile===v.mobile),'Login exists');s.users.push({...v,id,active:true,tokenVersion:0});break}
  case 'user.toggle':{admin();const target=s.users.find(x=>x.id===c.id);check(target,'User not found');check(!(target.active&&target.role==='Admin'&&s.users.filter(x=>x.active&&x.role==='Admin').length===1),'Cannot disable last Admin');target.active=!target.active;target.tokenVersion=(target.tokenVersion||0)+1;break}
- case 'user.reset':{admin();const target=s.users.find(x=>x.id===c.id);check(target,'User not found');target.tokenVersion=(target.tokenVersion||0)+1;break}
+ case 'user.reset':{admin();const target=s.users.find(x=>x.id===c.id);check(target,'User not found');target.tokenVersion=(target.tokenVersion||0)+1;target.failedLogins=0;target.lockedUntil=undefined;break}
  default:throw Error('Unknown action');
  }
 function redactAudit(value:unknown):unknown {

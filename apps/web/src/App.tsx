@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -20,6 +20,7 @@ import {
   type Order,
   type Role,
   type User,
+  type State,
 } from '../../../packages/shared/src/index';
 import { api } from './api';
 import { setLanguage, t, useLanguage } from './i18n';
@@ -40,23 +41,22 @@ import {
   getOrderAmountDisplay,
 } from './components/ui';
 import NewOrder from './NewOrder';
-import PaymentLog from './PaymentLog';
-import Reports from './Reports';
-import Team from './Team';
 import { AuthLoadingScreen, EntryPage, GateCheckView, NotFoundPage } from './pages/AuthPages';
 import { OrderDetailPage, RecordPaymentPage, ReviewOrderPage } from './pages/OrderDetail';
 import { AddFarmerPage, FarmerDetailPage, FarmersListPage } from './pages/FarmerPages';
-import {
-  ActivityPage,
-  InvoicePage,
-  PricePage,
-  ProfilePage,
-  SettingsPage,
-} from './pages/AdminPages';
 
 import { NavigationGuard, confirmLeave } from './hooks/useUnsavedGuard';
+import { useDebouncedValue } from './hooks/useDebouncedValue';
 
 const FOCUSED_PAGES = new Set(['new', 'add-farmer', 'pay', 'review']);
+const PaymentLog = lazy(() => import('./PaymentLog'));
+const Reports = lazy(() => import('./Reports'));
+const Team = lazy(() => import('./Team'));
+const ActivityPage = lazy(() => import('./pages/AdminPages').then((module) => ({ default: module.ActivityPage })));
+const InvoicePage = lazy(() => import('./pages/AdminPages').then((module) => ({ default: module.InvoicePage })));
+const PricePage = lazy(() => import('./pages/AdminPages').then((module) => ({ default: module.PricePage })));
+const ProfilePage = lazy(() => import('./pages/AdminPages').then((module) => ({ default: module.ProfilePage })));
+const SettingsPage = lazy(() => import('./pages/AdminPages').then((module) => ({ default: module.SettingsPage })));
 
 export default function App() {
   const nav = useNavigate();
@@ -69,6 +69,7 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [ready, setReady] = useState(false);
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search);
   const [filter, setFilter] = useState('All');
   const [rep, setRep] = useState('All');
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
@@ -147,7 +148,7 @@ export default function App() {
     error,
   } = useQuery({
     queryKey: ['state', user?.id],
-    queryFn: () => api.read(),
+    queryFn: ({ signal }) => api.read(signal),
     enabled: Boolean(user),
     staleTime: 15000,
     retry: false,
@@ -155,7 +156,7 @@ export default function App() {
 
   useEffect(() => {
     if (error?.message === 'Session expired') {
-      void api.logout();
+      void api.logout().catch(() => {});
       qc.clear();
       setUser(null);
       setToast({ tone: 'error', text: 'Session expired. Please sign in again.' });
@@ -171,11 +172,18 @@ export default function App() {
 
   async function logout() {
     if (!confirmLeave()) return;
-    await api.logout();
-    window.dispatchEvent(new Event('crm:saved'));
-    qc.clear();
-    setUser(null);
-    nav('/', { replace: true });
+    try {
+      await api.logout();
+    } catch (e) {
+      setToast({ tone: 'error', text: humanizeError(e) });
+    } finally {
+      window.dispatchEvent(new Event('crm:saved'));
+      await qc.cancelQueries();
+      qc.clear();
+      requestKeys.current.clear();
+      setUser(null);
+      nav('/', { replace: true });
+    }
   }
 
   async function run(c: Command, destination?: string): Promise<string | undefined> {
@@ -187,7 +195,25 @@ export default function App() {
     const signature = JSON.stringify([c.action, c.id, c.data]);
     const key = requestKeys.current.get(signature) || crypto.randomUUID();
     requestKeys.current.set(signature, key);
+    const stateKey = ['state', user?.id];
+    let previous: State | undefined;
     try {
+      if (c.id && (c.action === 'farmer.edit' || ['order.approve', 'order.reject', 'order.cancel', 'order.pickup'].includes(c.action))) {
+        await qc.cancelQueries({ queryKey: stateKey });
+        previous = qc.getQueryData<State>(stateKey);
+        if (previous) {
+          const next: State = { ...previous };
+          if (c.action === 'farmer.edit') {
+            next.farmers = previous.farmers.map((farmer) => farmer.id === c.id
+              ? { ...farmer, ...Object.fromEntries(['name', 'mobile', 'village', 'address', 'district'].filter((field) => typeof c.data[field] === 'string').map((field) => [field, c.data[field]])) }
+              : farmer);
+          } else {
+            const status = ({ 'order.approve': 'Approved', 'order.reject': 'Rejected', 'order.cancel': 'Cancelled', 'order.pickup': 'Picked up' } as const)[c.action as 'order.approve' | 'order.reject' | 'order.cancel' | 'order.pickup'];
+            next.orders = previous.orders.map((order) => order.id === c.id ? { ...order, status } : order);
+          }
+          qc.setQueryData(stateKey, next);
+        }
+      }
       const result = await api.execute({ ...c, key });
       requestKeys.current.delete(signature);
       await qc.invalidateQueries({ queryKey: ['state'] });
@@ -196,6 +222,7 @@ export default function App() {
       if (destination) nav(destination.replace(':id', result));
       return result;
     } catch (e) {
+      if (previous) qc.setQueryData(stateKey, previous);
       throw new Error(humanizeError(e));
     } finally {
       pending.current = false;
@@ -253,18 +280,17 @@ export default function App() {
   let body: ReactNode;
 
   if (isLoading || (!s && !error)) {
-    body = (
-      <>
-        <Skeleton height={44} />
-        <div className="kpi-grid">
-          <Skeleton height={130} />
-          <Skeleton height={130} />
-          <Skeleton height={130} />
-          <Skeleton height={130} />
-        </div>
-        <Skeleton height={300} />
-      </>
-    );
+    body = <div role="status" aria-label={t('Loading')} aria-busy="true">
+      <Skeleton height={44} />
+      {page === 'home' && <div className="kpi-grid">
+        {Array.from({ length: 4 }, (_, index) => <Skeleton key={index} height={130} />)}
+      </div>}
+      {(page === 'farmer' || page === 'order') && <div className="kpi-grid">
+        {Array.from({ length: 3 }, (_, index) => <Skeleton key={index} height={100} />)}
+      </div>}
+      {(page === 'home' || page === 'farmers') && <Skeleton height={48} />}
+      <Skeleton height={page === 'home' || page === 'farmers' ? 360 : 300} />
+    </div>;
   } else if (!s) {
     body = (
       <Card>
@@ -279,7 +305,8 @@ export default function App() {
       </Card>
     );
   } else if (page === 'home') {
-    const query = search.trim().toLowerCase();
+    const userNames = new Map(s.users.map((person) => [person.id, person.name]));
+    const query = debouncedSearch.trim().toLowerCase();
     const list = s.orders.filter(
       (o) =>
         (rep === 'All' || o.by === rep) &&
@@ -311,7 +338,7 @@ export default function App() {
           </div>
         ),
       },
-      {key:'rep',header:t('Sales rep'),render:o => s.users.find(u => u.id === o.by)?.name || user.name},
+      {key:'rep',header:t('Sales rep'),render:o => userNames.get(o.by) || user.name},
       {
         key: 'qty',
         header: t('Quantity'),
@@ -629,7 +656,9 @@ export default function App() {
           {toast.text}
         </Banner>
       )}
-      {body}
+      <Suspense fallback={<div role="status" aria-label={t('Loading')}><Skeleton height={44} /><Skeleton height={300} /></div>}>
+        {body}
+      </Suspense>
     </Shell>
   );
 }

@@ -7,4 +7,7 @@ export class DiskStorage implements FileStorage {async put(key:string,bytes:Buff
 export class S3Storage implements FileStorage {client=new S3Client({endpoint:process.env.S3_ENDPOINT,region:process.env.S3_REGION||'auto'});async put(key:string,bytes:Buffer,type:string){await this.client.send(new PutObjectCommand({Bucket:process.env.S3_BUCKET,Key:key,Body:bytes,ContentType:type}))}async get(key:string){const r=await this.client.send(new GetObjectCommand({Bucket:process.env.S3_BUCKET,Key:key}));return Buffer.from(await r.Body!.transformToByteArray())}async remove(key:string){await this.client.send(new DeleteObjectCommand({Bucket:process.env.S3_BUCKET,Key:key})).catch(()=>{})}}
 export const storage:FileStorage=process.env.S3_BUCKET?new S3Storage():new DiskStorage();
 export interface Mailer {send(to:string,subject:string,text:string):Promise<void>}
-export const mailer:Mailer=process.env.SMTP_URL?{async send(to,subject,text){await nodemailer.createTransport(process.env.SMTP_URL!).sendMail({from:process.env.MAIL_FROM,to,subject,text})}}:{async send(to,subject,text){console.info(JSON.stringify({email:'development console',to,subject,text}))}};
+const smtp = process.env.SMTP_URL
+  ? nodemailer.createTransport({ url: process.env.SMTP_URL, pool: true, connectionTimeout: 5000, greetingTimeout: 5000, socketTimeout: 5000 })
+  : null;
+export const mailer:Mailer=smtp?{async send(to,subject,text){await smtp.sendMail({from:process.env.MAIL_FROM,to,subject,text})}}:{async send(to,subject,text){console.info(JSON.stringify({email:'development console',to,subject,text}))}};

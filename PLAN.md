@@ -1,5 +1,32 @@
 # Falgus CRM — implementation and next-session handoff
 
+## Verified repair pass — 2 January 2027
+
+This section records the current repair pass; older completion and failure notes
+below are historical. The current app uses the live API only. The user's request
+was bug fixes and a health endpoint while preserving the existing design.
+
+- Added public GET/HEAD `/health`, keeping `/api/health` compatible. Both return
+  uncached 200/503 responses based on Mongoose connection state, without sessions.
+- Fixed PDF downloads to use the configured API origin and bearer authentication,
+  with a visible download error and busy state using existing components.
+- Fixed WhatsApp invoice sharing to use the existing signed PDF route on the API
+  origin. The PDF template and 30-day link lifetime are unchanged.
+- Fixed malformed-cookie handling, malformed gate scans, lockout cleanup on
+  password reset, failed-logout UI cleanup, invalid JSON success handling, and
+  unnecessary replay of requests after HTTP 401.
+- Replaced obsolete demo assumptions in browser tests with isolated API fixtures;
+  tests use port 5174 and cannot mutate the production database.
+- Verified: `npm run typecheck`; `npm test` (83 passed across 4 files, including
+  isolated MongoDB HTTP tests and actual PDF rendering); `npm run test:e2e`
+  (13 passed); production build with `VITE_API_URL` supplied in the environment.
+- No CSS, design tokens, or invoice markup changed. Inspected the mobile invoice
+  screenshot. The existing large-bundle build warning remains.
+- UptimeRobot setup and optional `API_ORIGIN` are documented in README.md.
+  No deployment, production data migration, or monitor creation was performed.
+
+---
+
 Updated 31 December 2026. This is the continuation record, not a claim of completion.
 The user's latest request is to document progress; do not restart or overwrite existing work.
 The detailed handoff supersedes the original request that the initial PLAN stay under 80 lines.

@@ -160,13 +160,50 @@ If SMTP variables are unset, email is only written to the API console log.
 
 ## Verification
 
+### Health checks and UptimeRobot
+
+The API exposes public `GET /health` and `GET /api/health` endpoints. Both also
+accept `HEAD`. They return HTTP 200 with `{"ok":true}` when Mongoose is connected,
+or HTTP 503 with `{"ok":false}` when it is disconnected. Responses use
+`Cache-Control: no-store`; no login, bearer token, or session cookie is needed.
+This checks the API process and connection state, not SMTP, storage, or a database query.
+
+After deploying the API, add an HTTP(S) monitor in UptimeRobot for
+`https://falgus-crm.onrender.com/health` (replace the host if your Render URL differs).
+Use a five-minute interval and expect HTTP 200. The default HEAD request works;
+GET is supported too. Monitor the Render API directly: the Vercel site serves a
+static SPA fallback and is not an API health check.
+
+[UptimeRobot supports five-minute checks](https://uptimerobot.com/free-uptime-monitoring/).
+[Render's free services idle after 15 minutes without inbound traffic](https://render.com/docs/free).
+Regular checks can avoid idle spin-down, but restarts, deployments, outages, and
+free instance-hour limits can still cause downtime or cold starts.
+
+### Invoice delivery
+
+PDF downloads use the same API base and bearer credentials as other authenticated
+requests. WhatsApp shares the existing signed PDF URL, so recipients can open the
+invoice without a CRM login. Links retain the existing 30-day lifetime.
+Set optional `API_ORIGIN=https://your-api.onrender.com` on the API if its public
+origin cannot be inferred behind your proxy. This is separate from `APP_ORIGIN`,
+which identifies allowed frontend origins for CORS.
+
+### Automated checks
+
 Run locally before deploying:
 
 ```bash
 npm run typecheck
 npm test
 npm run build
+npm run test:e2e
 ```
+
+Production builds require `VITE_API_URL`. Set it in the build environment; for
+example, in PowerShell: `$env:VITE_API_URL='https://falgus-crm.onrender.com'`.
+Browser tests start their own Vite instance on port 5174 and intercept API calls
+with isolated fixtures. Live HTTP tests use a temporary MongoDB replica set and
+exercise actual PDF rendering. Neither suite needs the production database.
 
 After deployment:
 

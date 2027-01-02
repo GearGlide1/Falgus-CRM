@@ -1,6 +1,6 @@
 import type { Api, Role, Command } from '../../../packages/shared/src/index';
 
-const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+const API_BASE = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
 const TOKEN_STORAGE_KEY = 'falgus_auth_token';
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours; server expiry remains authoritative
 let memoryToken: string | null = null;
@@ -49,7 +49,7 @@ function setStoredToken(token: string | null) {
   }
 }
 
-async function request<T>(path: string, data?: unknown, retried = false): Promise<T> {
+async function response(path: string, data?: unknown, signal?: AbortSignal): Promise<Response> {
   const token = getStoredToken();
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (token) {
@@ -60,29 +60,44 @@ async function request<T>(path: string, data?: unknown, retried = false): Promis
     credentials: 'include',
     headers,
     body: data !== undefined ? JSON.stringify(data) : undefined,
+    signal,
   });
-  const nextToken = r.headers.get('X-Auth-Token');
-  if (nextToken) {
-    setStoredToken(nextToken);
-  }
-  const value = await r.json().catch(() => ({ error: 'Unexpected server response' }));
-  if (value && typeof value === 'object' && 'token' in value && typeof value.token === 'string') {
-    setStoredToken(value.token);
-    delete (value as Record<string, unknown>).token;
-  }
   if (!r.ok) {
     if (r.status === 401 && path !== '/auth/login' && path !== '/auth/logout') {
-      if (!retried) {
-        return request<T>(path, data, true);
-      }
       setStoredToken(null);
     }
-    throw Error(value.error || 'Request failed');
+    const value = await r.json().catch(() => null);
+    throw Error(value?.error || (r.status === 401 ? 'Session expired' : 'Request failed'));
   }
+  return r;
+}
+
+async function request<T>(path: string, data?: unknown, signal?: AbortSignal): Promise<T> {
+  const r = await response(path, data, signal);
+  let value;
+  try {
+    value = await r.json();
+  } catch {
+    throw Error('Unexpected server response');
+  }
+  const nextToken = r.headers.get('X-Auth-Token');
+  if (nextToken) setStoredToken(nextToken);
+  if (value && typeof value === 'object' && typeof value.token === 'string') {
+    setStoredToken(value.token);
+    delete value.token;
+  }
+  if (path === '/auth/me' && value === null) setStoredToken(null);
   return value as T;
 }
 
 export const api: Api = {
+  invoice: async (id: string) => {
+    const r = await response('/invoices/' + encodeURIComponent(id));
+    if (!r.headers.get('content-type')?.includes('application/pdf')) {
+      throw Error('Unexpected server response');
+    }
+    return r.blob();
+  },
   login: (role: Role, mobile: string, password: string) =>
     request('/auth/login', { role, mobile, password }),
   logout: async () => {
@@ -93,7 +108,7 @@ export const api: Api = {
     }
   },
   me: () => request('/auth/me'),
-  read: () => request('/state'),
+  read: (signal?: AbortSignal) => request('/state', undefined, signal),
   execute: (c: Command) => request('/command', c),
   gate: (token: string) => request('/gate/' + encodeURIComponent(token)),
   lookup: (mobile: string) => request('/farmers/lookup/' + encodeURIComponent(mobile)),

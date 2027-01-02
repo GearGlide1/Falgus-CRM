@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
 import mongoose from 'mongoose';
 import helmet from 'helmet';
+import compression from 'compression';
 import {
   ipKeyGenerator,
   rateLimit,
@@ -19,8 +20,9 @@ import {
   type Command,
   type User,
 } from '../../../packages/shared/src/index.js';
-import { initialize, RateLimitModel, state, transact, LiveRepository } from './store.js';
-import { pdf, verifyLink } from './invoices.js';
+import { initialize, RateLimitModel, state, transact, LiveRepository, userById, userByMobile, farmerByMobile } from './store.js';
+import { invoiceLink, pdf, verifyLink } from './invoices.js';
+import { registerHealthRoutes } from './health.js';
 
 const BCRYPT_ROUNDS = 12;
 const TOKEN_COOKIE = 'falgus_token';
@@ -148,7 +150,11 @@ function parseCookies(header?: string): Record<string, string> {
     if (idx === -1) continue;
     const key = part.slice(0, idx).trim();
     const val = part.slice(idx + 1).trim();
-    out[key] = decodeURIComponent(val);
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      // Ignore a malformed cookie rather than failing every request.
+    }
   }
   return out;
 }
@@ -205,9 +211,8 @@ async function resolveSessionUser(req: Request): Promise<User | null> {
   try {
     const decoded = jwt.verify(token, jwtSecret, { algorithms: ['HS256'] }) as TokenPayload;
     if (!decoded?.sub) return null;
-    const s = await state();
-    const u = s.users.find((x) => x.id === decoded.sub && x.active);
-    if (!u) return null;
+    const u = await userById(decoded.sub);
+    if (!u?.active) return null;
     if ((u.tokenVersion || 0) !== (decoded.tv || 0)) return null;
     return u;
   } catch {
@@ -218,8 +223,7 @@ async function resolveSessionUser(req: Request): Promise<User | null> {
 async function ensureDefaultAdmin() {
   const adminMobile = phone.parse(process.env.DEFAULT_ADMIN_MOBILE || '8527290989');
   const adminName = (process.env.DEFAULT_ADMIN_NAME || 'Anurag').trim();
-  const s = await state();
-  const existing = s.users.find((u) => u.mobile === adminMobile);
+  const existing = await userByMobile(adminMobile);
   if (existing) {
     if (existing.role !== 'Admin' || !existing.active || !existing.passwordHash?.startsWith('$2')) {
       const hash = await bcrypt.hash(autoPassword(adminMobile), BCRYPT_ROUNDS);
@@ -256,7 +260,8 @@ if (!process.env.SESSION_SECRET) {
   process.env.SESSION_SECRET = sessionSecret;
 }
 
-await mongoose.connect(uri);
+// Keep the app and MongoDB in the same region; network latency affects every request.
+await mongoose.connect(uri, { maxPoolSize: 20, minPoolSize: 2 });
 await initialize();
 await ensureDefaultAdmin();
 
@@ -300,13 +305,19 @@ app.use((req, res, next) => {
 });
 
 app.use(helmet());
+app.use(compression());
 app.use(express.json({ limit: '5mb' }));
 
-app.get('/api/health', (_req, res) => {
-  res.status(mongoose.connection.readyState === 1 ? 200 : 503).json({
-    ok: mongoose.connection.readyState === 1,
+app.use('/api', (req, res, next) => {
+  const started = performance.now();
+  res.on('finish', () => {
+    const duration = Math.round(performance.now() - started);
+    if (duration > 500) console.warn(JSON.stringify({ route: req.route?.path || req.path, method: req.method, status: res.statusCode, durationMs: duration }));
   });
+  next();
 });
+
+registerHealthRoutes(app, () => mongoose.connection.readyState === 1);
 
 // CSRF origin check & no-store headers on API routes
 app.use('/api', (req, res, next) => {
@@ -354,8 +365,8 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
     })
     .parse(req.body);
 
-  const s = await state();
-  const u = s.users.find((x) => x.mobile === v.mobile && x.active);
+  const found = await userByMobile(v.mobile);
+  const u = found?.active ? found : null;
 
   if (u?.lockedUntil && Date.parse(u.lockedUntil) > Date.now()) {
     throw new HttpError(
@@ -428,6 +439,7 @@ app.get('/api/gate/:token', gateLimiter, async (req, res) => {
 
 // Invoice PDF download (signed link or authenticated owner/Ops/Admin)
 app.get('/api/invoices/:id', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
   const s = await state();
   const o = s.orders.find((x) => x.id === req.params.id);
   check(o, 'Invoice not found');
@@ -452,13 +464,22 @@ app.use('/api', async (req, _res, next) => {
 const getAuthUser = (req: Request) => (req as Request & { authUser: User }).authUser;
 
 app.get('/api/state', async (req, res) => {
-  res.json(await repo.read(getAuthUser(req).id));
+  const s = await repo.read(getAuthUser(req).id);
+  const origin = `${req.protocol}://${req.get('host')}`;
+  for (const order of s.orders) {
+    if (order.invoice) order.invoice.publicUrl = invoiceLink(order.id, origin);
+  }
+  res.json(s);
 });
 
 app.get('/api/farmers/lookup/:mobile', async (req, res) => {
-  const s = await repo.read(getAuthUser(req).id);
   const mobile = phone.parse(req.params.mobile);
-  const f = s.farmers.find((x) => x.mobile === mobile);
+  const f = await farmerByMobile(mobile);
+  const currentUser = getAuthUser(req);
+  if (f && currentUser.role === 'Sales' && f.by !== currentUser.id) {
+    res.json(null);
+    return;
+  }
   res.json(f ? { id: f.id, name: f.name, village: f.village } : null);
 });
 

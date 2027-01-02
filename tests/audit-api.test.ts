@@ -5,7 +5,7 @@ import bcrypt from 'bcryptjs';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
 import { apply, autoPassword, type Command } from '../packages/shared/src/index';
-import { initialize, transact } from '../apps/api/src/store';
+import { initialize, transact, LiveRepository } from '../apps/api/src/store';
 
 let mongo:MongoMemoryReplSet;
 let child:ChildProcess;
@@ -50,6 +50,50 @@ beforeAll(async()=>{
 afterAll(async()=>{child?.kill();await mongoose.disconnect();await mongo?.stop();},30000);
 
 describe('live HTTP audit contracts',()=>{
+ it('refreshes cached visible state when a transaction changes the workspace',async()=>{
+   const repository=new LiveRepository();
+   const before=await repository.read('Sales');
+   await transact(s=>{apply(s,'Sales',{action:'farmer.create',data:{name:'Cache test',mobile:'9999900099',village:'Village'}})});
+   const after=await repository.read('Sales');
+   expect(after.farmers.length).toBe(before.farmers.length+1);
+   expect(after.farmers.some(f=>f.mobile==='9999900099')).toBe(true);
+ });
+ it.each(['/health','/api/health'])('serves %s without authentication or session cookies',async path=>{
+   const res=await fetch(base+path);
+   expect(res.status).toBe(200);
+   expect(await res.json()).toEqual({ok:true});
+   expect(res.headers.get('cache-control')).toBe('no-store');
+   expect(res.headers.get('set-cookie')).toBeNull();
+ });
+ it('ignores malformed unrelated cookies while authenticating a valid session',async()=>{
+   const res=await fetch(base+'/api/state',{headers:{cookie:`bad=%E0%A4%A; ${cookie}`}});
+   expect(res.status).toBe(200);
+ });
+ it('enriches only visible invoices with a share URL on the API origin',async()=>{
+   let invoiceId='';
+   await transact(s=>{
+     invoiceId=apply(s,'Sales',{action:'order.create',key:'share-fixture',data:{farmerId:s.farmers[0].id,kg:100,date:s.orders[0].date}});
+     apply(s,'Ops',{action:'order.approve',id:invoiceId,data:{}});
+     apply(s,'Ops',{action:'order.pickup',id:invoiceId,data:{loadedKg:100,reason:'Credit'}});
+   });
+   const res=await fetch(base+'/api/state',{headers:{cookie}});
+   const s=await res.json();
+   const link=new URL(s.orders.find((o:{id:string})=>o.id===invoiceId).invoice.publicUrl);
+   expect(link.origin).toBe(base);
+   expect(link.pathname).toBe(`/api/invoices/${invoiceId}`);
+   expect(link.searchParams.has('signature')).toBe(true);
+   expect(Number(link.searchParams.get('expires'))).toBeGreaterThan(Date.now());
+   const publicPdf=await fetch(link);
+   expect(publicPdf.status).toBe(200);
+   expect(publicPdf.headers.get('content-type')).toContain('application/pdf');
+   expect(publicPdf.headers.get('cache-control')).toBe('no-store');
+   expect(Buffer.from(await publicPdf.arrayBuffer()).subarray(0,5).toString()).toBe('%PDF-');
+   const privatePdf=await fetch(base+link.pathname,{headers:{cookie}});
+   expect(privatePdf.status).toBe(200);
+   expect(privatePdf.headers.get('content-type')).toContain('application/pdf');
+   const denied=await fetch(base+link.pathname);
+   expect(denied.status).toBe(403);
+ });
  it('returns a credentialed CORS preflight for the approved frontend origin',async()=>{
    const res=await fetch(base+'/api/auth/login',{
      method:'OPTIONS',

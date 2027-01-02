@@ -88,6 +88,18 @@ describe('audit: order lifecycle and money',()=>{
 });
 
 describe('audit: authorization and gate',()=>{
+ it('resetting a password also clears the account lockout',()=>{
+   const {s}=fixture();
+   s.users[0].failedLogins=10;s.users[0].lockedUntil=new Date(Date.now()+600000).toISOString();
+   apply(s,'Admin',{action:'user.reset',id:'Sales',data:{}});
+   expect(s.users[0].failedLogins).toBe(0);
+   expect(s.users[0].lockedUntil).toBeUndefined();
+   expect(s.users[0].tokenVersion).toBe(1);
+ });
+ it('malformed percent-encoded scanned links return a normal not-found error',()=>{
+   const {s}=fixture();
+   expect(()=>gate(s,'https://example.test/gate/%E0%A4%A')).toThrow('Token not found');
+ });
  const privileged: Command['action'][]=['order.edit','order.approve','order.reject','order.pickup','order.token.rotate','order.token.revoke','payment.create','payment.edit','payment.reverse','price.set','settings.save','user.create','user.toggle','user.reset'];
  it.each(privileged)('denies Sales command %s',action=>{
   const {s,id}=fixture();expect(()=>apply(s,'Sales',{action,id,data:{}})).toThrow('Access restricted');

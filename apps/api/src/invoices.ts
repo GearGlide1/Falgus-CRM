@@ -35,10 +35,10 @@ const esc = (v: unknown) =>
 const sign = (id: string, expiry: number) =>
   createHmac('sha256', process.env.SESSION_SECRET!).update(`${id}.${expiry}`).digest('hex');
 
-export function invoiceLink(id: string) {
+export function invoiceLink(id: string, apiOrigin?: string) {
   const expiry = Date.now() + 30 * 86400000;
-  const base = (process.env.APP_ORIGIN || 'http://localhost:5173').split(',')[0].trim().replace(/\/+$/, '');
-  return `${base}/api/invoices/${id}?expires=${expiry}&signature=${sign(id, expiry)}`;
+  const base = (process.env.API_ORIGIN || apiOrigin || `http://localhost:${process.env.PORT || 4000}`).trim().replace(/\/+$/, '');
+  return `${base}/api/invoices/${encodeURIComponent(id)}?expires=${expiry}&signature=${sign(id, expiry)}`;
 }
 
 export function verifyLink(id: string, expiry: number, signature: string) {

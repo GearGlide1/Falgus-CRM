@@ -107,7 +107,7 @@ export function exportCsv(name: string, rows: Record<string, unknown>[]): void {
   URL.revokeObjectURL(url);
 }
 
-export async function compressImageToDataUrl(file: File): Promise<string> {
+export async function compressImageToDataUrl(file: File, options: { maxSizeMB?: number; maxWidthOrHeight?: number; fileType?: string } = {}): Promise<string> {
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
     throw Error(t('Please choose a JPEG, PNG, or WebP image.'));
   }
@@ -115,7 +115,7 @@ export async function compressImageToDataUrl(file: File): Promise<string> {
     throw Error(t('Image is too large. Choose a file under 15 MB.'));
   }
   const compress = (await import('browser-image-compression')).default;
-  const blob = await compress(file, { maxSizeMB: 1.5, maxWidthOrHeight: 1600, useWebWorker: false });
+  const blob = await compress(file, { maxSizeMB: options.maxSizeMB ?? 1.5, maxWidthOrHeight: options.maxWidthOrHeight ?? 1600, fileType: options.fileType, useWebWorker: false });
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));

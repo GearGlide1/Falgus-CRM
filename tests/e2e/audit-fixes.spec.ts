@@ -1,20 +1,27 @@
 import { test, expect } from '@playwright/test';
+import { installFixture } from './fixture';
+
+test.beforeEach(async ({ page }) => { await installFixture(page); });
 
 async function login(page: import('@playwright/test').Page, role='Ops') {
-  await page.goto('/');
-  await page.getByRole('button',{name:`${role} team`,exact:true}).click();
+  await page.goto(role === 'Admin' ? '/login/admin' : '/login/staff');
+  if (role === 'Ops') await page.getByRole('tab', { name: 'Operations', exact: true }).click();
+  const mobile = role === 'Sales' ? '9999900001' : role === 'Ops' ? '9999900002' : '9999900003';
+  await page.getByLabel('Mobile number', { exact: true }).fill(mobile);
+  await page.getByLabel('Password', { exact: true }).fill(`${mobile}@falgus`);
+  await page.locator('button[type="submit"]').click();
   await expect(page.getByRole('heading',{name:'Orders',exact:true})).toBeVisible();
 }
 
 test('approve edited values from visible mobile action and guard invalid quantity',async({page})=>{
   await login(page);
   await page.getByRole('link',{name:/Rameshwar Yadav/}).click();
-  await page.getByRole('link',{name:'Review order',exact:true}).click();
   await page.getByLabel('Approved quantity (kg)').fill('0');
-  const approve=page.getByRole('button',{name:'Approve order',exact:true});
+  const approve=page.getByRole('button',{name:'Approve order',exact:true}).first();
+  await approve.scrollIntoViewIfNeeded();
   await expect(approve).toBeInViewport();
   await approve.click();
-  await expect(page.locator('#rev-kg')).toHaveAttribute('aria-invalid','true');
+  await expect(page.locator('#ord-approved-kg')).toHaveAttribute('aria-invalid','true');
   await page.getByLabel('Approved quantity (kg)').fill('500');
   await page.getByLabel('Remarks',{exact:true}).fill('Reviewed on mobile');
   await approve.click();
@@ -109,7 +116,7 @@ test('mobile pages fit, profile action clears nav, and reloads retain the sessio
    await expect(page.locator('main')).toBeVisible();
    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
    if(path==='profile'){
-     const button=await page.getByRole('button',{name:'Reset demo data',exact:true}).boundingBox();
+     const button=await page.locator('main').getByRole('button',{name:'Log out',exact:true}).boundingBox();
      const nav=await page.locator('.bottom-nav').boundingBox();
      expect(button!.y+button!.height).toBeLessThanOrEqual(nav!.y-12);
    }
@@ -137,4 +144,24 @@ test('Hindi dates and public permission guidance are localized',async({page})=>{
  await page.evaluate(()=>{navigator.mediaDevices.getUserMedia=async()=>{throw new DOMException('raw denied','NotAllowedError')}});
  await page.getByRole('button',{name:'QR स्कैन',exact:true}).click();
  await expect(page.getByText('कैमरे की अनुमति बंद है। इस साइट को कैमरे की अनुमति दें या गेट टोकन दर्ज करें।')).toBeVisible();
+});
+
+test('invoice PDF downloads through the API and WhatsApp uses the public link', async ({page}) => {
+  await login(page, 'Admin');
+  await page.getByRole('link', {name:/Rajeshwari Verma/}).click();
+  const share = page.getByRole('link', {name:'Share on WhatsApp', exact:true});
+  expect(decodeURIComponent((await share.getAttribute('href'))!)).toContain('https://api.example.test/api/invoices/shared');
+  await page.getByRole('link', {name:'View invoice', exact:true}).click();
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', {name:'Download PDF', exact:true}).click();
+  expect((await download).suggestedFilename()).toBe('INV-00001.pdf');
+});
+
+test('logout clears the signed-in screen even if the API is unreachable', async ({page}) => {
+  await login(page, 'Admin');
+  await page.goto('/profile');
+  await page.route('**/api/auth/logout', route => route.abort());
+  await page.locator('main').getByRole('button', {name:'Log out', exact:true}).click();
+  await expect(page.getByRole('heading', {name:'Welcome to Falgu CRM'})).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('falgus_auth_token'))).toBeNull();
 });
