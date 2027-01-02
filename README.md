@@ -7,8 +7,6 @@ Falgus CRM is a React/Vite frontend and Express/Mongoose API for compost sales o
 - Frontend: Vercel
 - API: Render Web Service
 - Database: MongoDB Atlas
-- Optional private files: S3-compatible object storage
-- Optional email: SMTP
 
 The frontend and API are separate origins. The browser therefore uses `VITE_API_URL` and the API uses credentialed CORS plus `Secure; SameSite=None` cookies in production.
 
@@ -61,14 +59,11 @@ Generate a local secret:
 node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 ```
 
-Optional production variables:
+Optional API variables:
 
 ```env
-S3_BUCKET=
-S3_ENDPOINT=
-S3_REGION=auto
-SMTP_URL=
-MAIL_FROM=
+FRONTEND_ORIGIN=
+API_ORIGIN=
 PDF_BROWSER_CHANNEL=chrome
 ```
 
@@ -140,23 +135,13 @@ https://crm.example.com,https://falgus-crm-git-main-account.vercel.app
 
 `APP_ORIGIN` is only an origin (scheme + host), not a path.
 
-## Production storage and email
+## Invoice PDF and document generation
 
-Render's filesystem is ephemeral. Configure S3 before relying on uploaded photos or logos in production:
+Invoice PDFs and bulk Excel exports are generated on the API server (`apps/api/src/invoices.ts`):
 
-- `S3_BUCKET`
-- `S3_ENDPOINT`
-- `S3_REGION`
-- AWS credentials must be available to the Render process using environment variables or an attached credential mechanism
-
-If `S3_BUCKET` is unset, uploads use Render's ephemeral local `storage/` directory and may be lost on redeploy or restart.
-
-To enable SMTP:
-
-- `SMTP_URL`
-- `MAIL_FROM`
-
-If SMTP variables are unset, email is only written to the API console log.
+- PDFs use Playwright Chromium with bundled Nunito Sans and Noto Sans Devanagari fonts.
+- Excel workbooks use `exceljs` and are generated on demand with no temporary files stored on disk.
+- Photo/screenshot uploads and legacy S3/SMTP helpers (`apps/api/src/services.ts`) have been removed because they are no longer wired into the live server.
 
 ## Verification
 
@@ -179,14 +164,75 @@ static SPA fallback and is not an API health check.
 Regular checks can avoid idle spin-down, but restarts, deployments, outages, and
 free instance-hour limits can still cause downtime or cold starts.
 
-### Invoice delivery
+### Invoice delivery and public links
 
-PDF downloads use the same API base and bearer credentials as other authenticated
-requests. WhatsApp shares the existing signed PDF URL, so recipients can open the
-invoice without a CRM login. Links retain the existing 30-day lifetime.
-Set optional `API_ORIGIN=https://your-api.onrender.com` on the API if its public
-origin cannot be inferred behind your proxy. This is separate from `APP_ORIGIN`,
-which identifies allowed frontend origins for CORS.
+- New WhatsApp share links point to the public frontend route `/i/:token`
+  (no CRM account required).
+- The API signs public invoice tokens using HS256 JWT (`SESSION_SECRET` /
+  `JWT_SECRET`) with a single named lifetime constant of **20 days**
+  (`INVOICE_LINK_TTL_DAYS` in `packages/shared/src/index.ts`).
+- `GET /api/public/invoices/:token` returns only the minimal fields required to
+  render the invoice (no staff records, internal activity, email recipients,
+  request keys, gate tokens, or farmer mobile/address).
+- `GET /api/public/invoices/:token/pdf` streams the uncached A4 PDF using the
+  same token validation.
+- Private `GET /api/invoices/:id` remains session-authenticated (and enforces
+  Sales ownership and Ops visibility).
+- **Legacy link compatibility:** Previously shared query-signed 30-day links
+  (`GET /api/invoices/:id?expires=...&signature=...`) continue to work until
+  their original expiry timestamp.
+- **Origin configuration:** Set optional `FRONTEND_ORIGIN` (defaults to the
+  request origin if allowed, or the first origin in `APP_ORIGIN`, or
+  `https://falguscrm.vercel.app` in production) and optional `API_ORIGIN` if the
+  public API host cannot be inferred behind a proxy.
+- Authenticated PDF downloads continue using the configured `VITE_API_URL` and
+  bearer/cookie credentials. All public and private invoice responses set
+  `Cache-Control: no-store`.
+
+### Admin Sales Invoices and bulk exports
+
+- Admins can switch between **Orders** (`/home`) and **Sales Invoices**
+  (`/home/invoices`) inside the Home dashboard.
+- Date ranges use `Asia/Kolkata` (IST) boundaries; Financial Year runs
+  **1 April – 31 March** (default).
+- `POST /api/invoices/export` is Admin-only (HTTP 403 for Sales/Ops) and accepts
+  `{ ids: string[], format: 'pdf' | 'xlsx' }`.
+  - Deduplicates IDs while preserving order and re-reads all records/amounts on
+    the server.
+  - Maximum **200** unique invoices per request (returns HTTP 400 with a clear
+    message rather than silently truncating).
+  - PDF combines the existing invoice HTML blocks with page breaks in one file.
+  - Excel uses `exceljs` with worksheet `Sales Invoices`, numeric rupee values
+    formatted as `#,##0.00`, bold frozen header row, and totals for KG, Amount,
+    Received, and Balance.
+
+### Migrating legacy `Cancelled` orders to `Rejected`
+
+Active workflows now use `Rejected` exclusively (`Cancelled` has been removed
+from the active status union and UI). During rollout, unmigrated `Cancelled`
+records remain safe across balance checks, gate checks, reports, and Admin
+`Archived` filters via `isRejectedStatus`.
+
+To migrate persisted records (never run blindly against production):
+
+1. **Back up** your MongoDB database first (e.g., `mongodump` or Atlas snapshot).
+2. **Dry run** (default; reports counts and sample records without writing):
+
+   ```bash
+   MONGODB_URI="..." npm run migrate:cancelled -- --dry-run
+   ```
+
+3. **Apply** after reviewing the dry-run report:
+
+   ```bash
+   MONGODB_URI="..." npm run migrate:cancelled -- --apply
+   ```
+
+   The script is **idempotent**: it maps `status: 'Cancelled'` to `'Rejected'`,
+   preserves `reason`, `cancelledBy` → `rejectedBy`, issued invoices, and
+   payment history/totals, and recovers `rejectedAt` **only** when a matching
+   `order.cancel` activity record exists (it never invents timestamps).
+4. Re-running with `--dry-run` should report `cancelledFound: 0`.
 
 ### Automated checks
 
@@ -215,13 +261,15 @@ The health endpoint should return `{"ok":true}`. Then open the Vercel URL and ve
 
 1. Login with the Admin account.
 2. Create a farmer and order.
-3. Upload a photo.
-4. Issue and open an invoice.
-5. Log out and refresh; the session should remain consistent.
+3. Approve, record payment, and mark picked up.
+4. Open the invoice, download PDF, and test the public `/i/:token` link in a private window.
+5. Check **Orders | Sales Invoices** (`/home/invoices`) and export PDF/Excel.
+6. Log out and refresh; the session should remain consistent.
 
 ## Build and cleanup notes
 
 - The production frontend uses the live API only.
-- Demo/IndexedDB source has been removed.
+- Demo/IndexedDB source and unused packages (`dexie`, `sonner`, `react-i18next`, `argon2`, `express-session`, `connect-mongo`, `@aws-sdk/client-s3`, `nodemailer`) have been removed.
+- Orphaned `apps/api/src/services.ts`, duplicate `docs/design/Falgus CRM – Design and Build Specification.md`, and stale `docs/audit-fixes.md` have been removed.
 - Old test screenshots and runner results are excluded by `.gitignore`.
 - `node_modules`, `dist`, `storage`, logs, coverage, Playwright reports, and `.env` are not production source files.

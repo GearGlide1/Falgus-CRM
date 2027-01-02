@@ -1,6 +1,6 @@
-import type { Api, Role, Command } from '../../../packages/shared/src/index';
+import type { Api, Role, Command, PublicInvoicePayload } from '../../../packages/shared/src/index';
 
-const API_BASE = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+export const API_BASE = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
 const TOKEN_STORAGE_KEY = 'falgus_auth_token';
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours; server expiry remains authoritative
 let memoryToken: string | null = null;
@@ -90,6 +90,33 @@ async function request<T>(path: string, data?: unknown, signal?: AbortSignal): P
   return value as T;
 }
 
+function parseFilename(header: string | null, fallback: string): string {
+  if (!header) return fallback;
+  const match = /filename="?([^";\r\n]+)"?/i.exec(header);
+  return match?.[1]?.trim() || fallback;
+}
+
+export class PublicInvoiceError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export async function fetchPublicInvoicePdf(pdfPath: string): Promise<Blob> {
+  const url = /^https?:\/\//i.test(pdfPath) ? pdfPath : `${API_BASE}${pdfPath}`;
+  const r = await fetch(url, { method: 'GET', credentials: 'omit' });
+  if (!r.ok) {
+    const value = await r.json().catch(() => null);
+    throw new PublicInvoiceError(r.status, value?.error || 'Could not download PDF');
+  }
+  if (!r.headers.get('content-type')?.includes('application/pdf')) {
+    throw Error('Unexpected server response');
+  }
+  return r.blob();
+}
+
 export const api: Api = {
   invoice: async (id: string) => {
     const r = await response('/invoices/' + encodeURIComponent(id));
@@ -97,6 +124,46 @@ export const api: Api = {
       throw Error('Unexpected server response');
     }
     return r.blob();
+  },
+  publicInvoice: async (token: string) => {
+    const r = await fetch(`${API_BASE}/api/public/invoices/${encodeURIComponent(token)}`, {
+      method: 'GET',
+      credentials: 'omit',
+    });
+    if (!r.ok) {
+      const value = await r.json().catch(() => null);
+      throw new PublicInvoiceError(
+        r.status,
+        value?.error || (r.status === 410 ? 'This invoice link has expired.' : 'Invoice link is invalid or unavailable.'),
+      );
+    }
+    let value: PublicInvoicePayload;
+    try {
+      value = (await r.json()) as PublicInvoicePayload;
+    } catch {
+      throw Error('Unexpected server response');
+    }
+    if (!value || typeof value !== 'object' || typeof value.invoiceNumber !== 'string') {
+      throw Error('Unexpected server response');
+    }
+    return value;
+  },
+  exportInvoices: async (ids: string[], format: 'pdf' | 'xlsx') => {
+    const r = await response('/invoices/export', { ids, format });
+    const contentType = r.headers.get('content-type') || '';
+    const expectedType =
+      format === 'pdf'
+        ? 'application/pdf'
+        : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    if (!contentType.includes(expectedType)) {
+      throw Error('Unexpected server response');
+    }
+    const blob = await r.blob();
+    const filename = parseFilename(
+      r.headers.get('content-disposition'),
+      `sales-invoices.${format}`,
+    );
+    return { blob, filename };
   },
   login: (role: Role, mobile: string, password: string) =>
     request('/auth/login', { role, mobile, password }),

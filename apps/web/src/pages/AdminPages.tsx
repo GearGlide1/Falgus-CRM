@@ -4,8 +4,6 @@ import { humanizeError } from '../../../../packages/shared/src/index';
 import { useState, type FormEvent } from 'react';
 import {
   Search,
-  Printer,
-  Download,
   Sun,
   Moon,
   Languages,
@@ -22,9 +20,10 @@ import {
 import { t } from '../i18n';
 import { useUnsavedGuard } from '../hooks/useUnsavedGuard';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
-import { dateGroupLabel, formatDateShort, formatIST, compressImageToDataUrl } from '../utils/format';
+import { dateGroupLabel, formatIST, compressImageToDataUrl } from '../utils/format';
 import { formatActivityChange, getActivityTitle } from '../utils/activity';
 import { Pagination, usePagination } from '../components/Pagination';
+import { InvoiceDocument } from '../components/InvoiceDocument';
 import {
   Avatar,
   Banner,
@@ -33,7 +32,7 @@ import {
   EmptyState,
   PageHeader,
   RelativeTime,
-  Sheet, FilePicker, StatusChip,
+  Sheet, FilePicker,
 } from '../components/ui';
 
 export function PricePage({
@@ -558,12 +557,8 @@ export function InvoicePage({ o, s }: { o: Order; s: State }) {
   }
 
   if (!o.invoice) return null;
-  const b = o.invoice.business;
   const farmer = s.farmers.find((f) => f.id === o.farmerId);
   const payments = s.payments.filter((p) => p.orderId === o.id);
-  const subtotal = Math.round(o.kg * o.rate);
-  const taxAmount = Math.max(0, o.total - subtotal);
-  const balance = due(o);
 
   return (
     <>
@@ -577,190 +572,32 @@ export function InvoicePage({ o, s }: { o: Order; s: State }) {
         />
       </div>
 
-      <article className="invoice-paper">
-        {/* 1. Invoice header and invoice number */}
-        <header className="invoice-section invoice-head-row">
-          <div>
-            <span className="invoice-eyebrow">INVOICE / चालान</span>
-            <h2 className="invoice-number tabular">{o.invoice.number}</h2>
-          </div>
-          <div className="invoice-date-meta">
-            <span className="kv-label">{t('Date')}</span>
-            <strong className="tabular">{formatDateShort(o.pickedAt || o.date)}</strong>
-          </div>
-        </header>
-
-        {/* 2. Company information */}
-        <section className="invoice-section invoice-company">
-          <img src={b.logo || '/logo.png'} alt={b.legalName} />
-          <div className="invoice-company-copy">
-            <h3>{b.legalName}</h3>
-            {b.address && <p>{b.address}</p>}
-            <small className="tabular">
-              {[
-                b.gstin ? `GSTIN: ${b.gstin}` : '',
-                b.pan ? `PAN: ${b.pan}` : '',
-                b.phone ? b.phone : '',
-                b.email ? b.email : '',
-              ]
-                .filter(Boolean)
-                .join(' · ') || '—'}
-            </small>
-          </div>
-        </section>
-
-        {/* 3. Farmer and order information */}
-        <section className="invoice-section invoice-parties">
-          <div className="kv-grid">
-            <div className="kv-item">
-              <span className="kv-label">{t('Farmer')}</span>
-              <span className="kv-val">{o.farmerName}</span>
-              {farmer && (
-                <small>
-                  {[farmer.village, farmer.district].filter(Boolean).join(', ')}
-                </small>
-              )}
-            </div>
-            <div className="kv-item">
-              <span className="kv-label">{t('Order')}</span>
-              <span className="kv-val tabular">{o.number}</span>
-              <small className="tabular">
-                {t('Pickup date')}: {formatDateShort(o.date)}
-                {o.loadedKg ? ` · ${t('Loaded')}: ${o.loadedKg.toLocaleString('en-IN')} kg` : ''}
-              </small>
-            </div>
-          </div>
-        </section>
-
-        <StatusChip order={o} />
-        <p>{t('Billed quantity')}: {o.kg} kg</p>
-        {/* 4. Product and quantity details */}
-        <section className="invoice-section">
-          <div className="invoice-table-wrap">
-            <table className="invoice-table invoice-line-item">
-              <thead>
-                <tr>
-                  <th>
-                    {t('Description')}
-                    <span className="col-sub">विवरण</span>
-                  </th>
-                  <th className="num-col">
-                    Qty
-                    <span className="col-sub">मात्रा</span>
-                  </th>
-                  <th className="num-col">
-                    {t('Rate')}
-                    <span className="col-sub">दर</span>
-                  </th>
-                  <th className="num-col">
-                    {t('Amount')}
-                    <span className="col-sub">राशि</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>Mushroom compost / मशरूम कम्पोस्ट</td>
-                  <td className="num-col tabular">{o.kg.toLocaleString('en-IN')} kg</td>
-                  <td className="num-col tabular">{money(o.rate)}</td>
-                  <td className="num-col tabular">{money(subtotal)}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        {/* 5. Tax and financial summary */}
-        <section className="invoice-section invoice-summary">
-          <div className="invoice-summary-box">
-            {['Cancelled','Rejected'].includes(o.status) ? <strong>{t('Cancelled — nothing due')}</strong> : balance === 0 && <strong className="paid-stamp">{t('PAID IN FULL')}</strong>}
-            <div className="invoice-summary-row">
-              <span>{t('Subtotal')} / उप-कुल</span>
-              <span className="tabular">{money(subtotal)}</span>
-            </div>
-            <div className="invoice-summary-row">
-              <span>
-                GST / जीएसटी ({o.gst}%)
-              </span>
-              <span className="tabular">{money(taxAmount)}</span>
-            </div>
-            <div className="invoice-summary-row invoice-summary-total">
-              <span>{t('Total')} / कुल</span>
-              <span className="tabular">{money(o.total)}</span>
-            </div>
-            <div className="invoice-summary-row">
-              <span>{t('Received')} / प्राप्त</span>
-              <span className="tabular">{money(o.received)}</span>
-            </div>
-            <div className="invoice-summary-row invoice-summary-balance">
-              <span>{t('Balance due')} / बकाया</span>
-              <span className="tabular">{money(balance)}</span>
-            </div>
-          </div>
-        </section>
-
-        {/* 6. Payment history */}
-        {payments.length > 0 && (
-          <section className="invoice-section">
-            <h3 className="invoice-subheading">{t('Payment history')}</h3>
-            <div className="invoice-table-wrap">
-              <table className="invoice-table">
-                <thead>
-                  <tr>
-                    <th>{t('Date')}</th>
-                    <th>{t('Mode')}</th>
-                    <th>{t('Reference')}</th>
-                    <th className="num-col">{t('Amount')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {payments.map((p) => (
-                    <tr key={p.id}>
-                      <td className="tabular nowrap-col">{formatDateShort(p.at)}</td>
-                      <td>
-                        {t(p.mode)} {p.reverses ? `(${t('Reversal')})` : ''}
-                      </td>
-                      <td className="tabular">{p.reference || '—'}</td>
-                      <td className="num-col tabular">{money(p.amount)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        )}
-
-        {/* 7. Bank and payment information */}
-        {(b.bank || b.upi || b.paymentNote || o.invoice.revisedAt) && (
-          <section className="invoice-section invoice-footer-notes">
-            {(b.bank || b.upi) && (
-              <p>
-                <strong>{t('Bank & payment details')}:</strong>{' '}
-                {[b.bank, b.upi ? `UPI: ${b.upi}` : ''].filter(Boolean).join(' · ')}
-              </p>
-            )}
-            {b.paymentNote && <p>{b.paymentNote}</p>}
-            {o.invoice.revisedAt && (
-              <small>
-                {t('Revised')}: {formatIST(o.invoice.revisedAt)}
-              </small>
-            )}
-          </section>
-        )}
-
-        {/* 8. Print / Save PDF action at the bottom */}
-        {downloadError && <div className="no-print"><Banner tone="error">{downloadError}</Banner></div>}
-        <footer className="invoice-actions no-print">
-          <button type="button" className="btn" disabled={downloading} onClick={downloadInvoice}>
-            <Download size={16} />
-            {t(downloading ? 'Loading' : 'Download PDF')}
-          </button>
-          <button type="button" className="primary" onClick={() => window.print()}>
-            <Printer size={16} />
-            {t('Print / Save PDF')}
-          </button>
-        </footer>
-      </article>
+      <InvoiceDocument
+        data={{
+          invoiceNumber: o.invoice.number,
+          invoiceDate: o.pickedAt || o.date,
+          revisedAt: o.invoice.revisedAt,
+          orderNumber: o.number,
+          orderDate: o.date,
+          loadedKg: o.loadedKg,
+          status: o.status,
+          kg: o.kg,
+          rate: o.rate,
+          gst: o.gst,
+          total: o.total,
+          received: o.received,
+          balance: due(o),
+          business: o.invoice.business,
+          farmerName: o.farmerName,
+          farmerLocation: farmer
+            ? [farmer.village, farmer.district].filter(Boolean).join(', ')
+            : '',
+          payments,
+        }}
+        downloading={downloading}
+        downloadError={downloadError}
+        onDownload={() => void downloadInvoice()}
+      />
     </>
   );
 }

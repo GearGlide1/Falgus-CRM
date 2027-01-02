@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Package, Truck, Wallet, AlertCircle, Download } from 'lucide-react';
-import { money, due, selectKpis, type State } from '../../../packages/shared/src/index';
+import { money, due, isRejectedStatus, selectKpis, type State } from '../../../packages/shared/src/index';
 import { todayIST, dayIST } from './utils/format';
 import { t } from './i18n';
 import { Card, KpiCard, PageHeader, ResetFilterButton } from './components/ui';
@@ -14,11 +14,11 @@ export default function Reports({
   s: State;
   csv: (name: string, rows: Record<string, unknown>[]) => void;
 }) {
-  const [from, setFrom] = useState(() => todayIST().slice(0,7)+'-01');
+  const [from, setFrom] = useState(() => todayIST().slice(0, 7) + '-01');
   const [to, setTo] = useState(todayIST);
 
   const orders = s.orders.filter(
-    (o) => { const date=o.status==='Picked up' && o.pickedAt ? dayIST(o.pickedAt) : o.date; return (!from || date >= from) && (!to || date <= to); },
+    (o) => { const date = o.status === 'Picked up' && o.pickedAt ? dayIST(o.pickedAt) : o.date; return (!from || date >= from) && (!to || date <= to); },
   );
   const payments = s.payments.filter(
     (p) => (!from || dayIST(p.at) >= from) && (!to || dayIST(p.at) <= to),
@@ -26,7 +26,7 @@ export default function Reports({
 
   const kpis = selectKpis(orders);
   const report = s.users.map((u) => {
-    const userOrders = orders.filter((o) => o.by === u.id && !['Rejected','Cancelled'].includes(o.status));
+    const userOrders = orders.filter((o) => o.by === u.id && !isRejectedStatus(o.status));
     const userPayments = payments.filter((p) => s.orders.some(o => o.id === p.orderId && o.by === u.id));
     return {
       name: u.name,
@@ -41,7 +41,7 @@ export default function Reports({
     ...s.orders.map((o) => o.date),
     ...s.payments.map((p) => p.at.slice(0, 10)),
   ]);
-  const rejections = orders.filter((o) => o.status === 'Rejected');
+  const rejections = orders.filter((o) => isRejectedStatus(o.status));
   const rejectionsPager = usePagination(rejections, `${from}|${to}`);
 
   return (
@@ -79,7 +79,7 @@ export default function Reports({
         )}
       </div>
 
-      <p>{t('Weights by pickup date · receipts by payment date · current balances for selected orders. Rejected and cancelled orders excluded.')}</p>
+      <p>{t('Weights by pickup date · receipts by payment date · current balances for selected orders. Rejected orders excluded.')}</p>
       <div className="kpi-grid">
         <KpiCard
           label={t('Ordered')}
@@ -143,7 +143,7 @@ export default function Reports({
             <Download size={16} />
             {t('Export farmers')}
           </button>
-          <button type="button" onClick={() => csv('money-due-by-farmer', s.farmers.map(f => ({farmer:f.name,mobile:f.mobile,duePaise:orders.filter(o => o.farmerId === f.id).reduce((n,o) => n+due(o),0)})).filter(f => f.duePaise > 0))}>{t('Export dues by farmer')}</button>
+          <button type="button" onClick={() => csv('money-due-by-farmer', s.farmers.map(f => ({ farmer: f.name, mobile: f.mobile, duePaise: orders.filter(o => o.farmerId === f.id).reduce((n, o) => n + due(o), 0) })).filter(f => f.duePaise > 0))}>{t('Export dues by farmer')}</button>
           <button type="button" onClick={() => csv('team-report', report)}>
             <Download size={16} />
             {t('Export team')}

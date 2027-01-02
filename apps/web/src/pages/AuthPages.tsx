@@ -57,10 +57,12 @@ export function GateCheckView({
   const autoChecked = useRef('');
 
   useEffect(() => {
+    const runRef = cameraRun;
+    const stopActiveRef = stopRef;
     return () => {
-      cameraRun.current++;
-      stopRef.current?.();
-      stopRef.current = null;
+      runRef.current += 1;
+      stopActiveRef.current?.();
+      stopActiveRef.current = null;
     };
   }, []);
 
@@ -441,10 +443,12 @@ export function EntryPage({
   const [staffRole, setStaffRole] = useState<'Sales' | 'Ops'>('Sales');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [prevView, setPrevView] = useState(view);
 
-  useEffect(() => {
-    setError('');
-  }, [view]);
+  if (prevView !== view) {
+    setPrevView(view);
+    if (error) setError('');
+  }
 
   async function handleLogin(role: Role, mobile: string, password: string) {
     setBusy(true);

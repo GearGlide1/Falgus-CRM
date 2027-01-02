@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode, type InputHTMLAttributes } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, X, RotateCcw, AlertCircle, CheckCircle2, Info } from 'lucide-react';
-import { due, money, orderStatusLabel, type Order } from '../../../../packages/shared/src/index';
+import { due, isRejectedStatus, money, orderStatusLabel, type Order } from '../../../../packages/shared/src/index';
 import { getLanguage, t } from '../i18n';
 import { formatIST, initials, relativeDate } from '../utils/format';
 
@@ -89,12 +89,11 @@ export function getOrderStatusMeta(order: Order): {
   label: string;
   tone: 'requested' | 'approved' | 'picked-up' | 'rejected' | 'cancelled' | 'due' | 'partial';
 } {
-  const label=orderStatusLabel(order,t);
-  if(order.status==='Requested')return {label,tone:'requested'};
-  if(order.status==='Rejected')return {label,tone:'rejected'};
-  if(order.status==='Cancelled')return {label,tone:'cancelled'};
-  if(order.status==='Picked up')return {label,tone:due(order)>0?'due':'picked-up'};
-  return {label,tone:due(order)===0?'picked-up':order.received>0?'partial':'approved'};
+  const label = orderStatusLabel(order, t);
+  if (order.status === 'Requested') return { label, tone: 'requested' };
+  if (isRejectedStatus(order.status)) return { label, tone: order.status === 'Rejected' ? 'rejected' : 'cancelled' };
+  if (order.status === 'Picked up') return { label, tone: due(order) > 0 ? 'due' : 'picked-up' };
+  return { label, tone: due(order) === 0 ? 'picked-up' : order.received > 0 ? 'partial' : 'approved' };
 }
 
 function dueOfLabel(totalPaise: number): string {
@@ -107,7 +106,7 @@ export function getOrderAmountDisplay(order: Order): {
   primary: string;
   secondary?: string;
 } | null {
-  if (order.status === 'Rejected' || order.status === 'Cancelled') return null;
+  if (isRejectedStatus(order.status)) return null;
   const remaining = due(order);
   if (order.status === 'Requested') {
     return { primary: money(order.total), secondary: t('Estimate') };
@@ -252,11 +251,14 @@ export function Sheet({
   footer?: ReactNode;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
-  const closeRef = useRef(onClose);
-  closeRef.current = () => {
-    if (panelRef.current?.querySelector('form[data-dirty="true"]') && !window.confirm(t('You have unsaved changes. Leave this page?'))) return;
-    onClose();
-  };
+  const closeRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    closeRef.current = () => {
+      if (panelRef.current?.querySelector('form[data-dirty="true"]') && !window.confirm(t('You have unsaved changes. Leave this page?'))) return;
+      onClose();
+    };
+  });
 
   useEffect(() => {
     if (!open) return;

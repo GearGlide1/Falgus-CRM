@@ -71,7 +71,7 @@ Always a word plus a color, on a soft tint with darkened text.
 
 On a phone, each screen is one column with a bottom bar and one pinned action. On desktop, the DESIGN.md shell takes over.
 
-![Diagram: Phone: one column, main action under the thumb (phone and desktop wireframes, sample values)](images/chart-0b227dfc792039c7.png)
+![Diagram: Phone: one column, main action under the thumb (phone and desktop wireframes, sample values)](design/images/chart-0b227dfc792039c7.png)
 
 *The text below describes the image above and may be incomplete or inexact.*
 

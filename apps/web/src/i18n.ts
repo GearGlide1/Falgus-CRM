@@ -439,9 +439,6 @@ Object.assign(hi, {
   "Copy token": "टोकन कॉपी करें",
   "Copied": "कॉपी हुआ",
   "Valid pickup window": "गेट पास की वैध अवधि",
-  "Replace gate pass": "गेट पास बदलें",
-  "Revoke gate pass": "गेट पास निरस्त करें",
-  "This will invalidate the current gate pass. Continue?": "इससे मौजूदा गेट पास अमान्य होगा। जारी रखें?",
   "Could not copy. Select the token and copy it.": "कॉपी नहीं हुआ। टोकन चुनकर कॉपी करें।",
   "Billed quantity": "बिल की मात्रा",
   "Loaded": "लदा वजन",
@@ -477,7 +474,78 @@ Object.assign(hi, {
   "A save is already in progress.": "सहेजने की प्रक्रिया जारी है।"
 });
 
-Object.assign(hi, {'Sales rep':'बिक्री प्रतिनिधि','Status shows fulfillment first, then payment. Payment due filters collected orders with an unpaid balance.':'स्थिति पहले उठान और फिर भुगतान दिखाती है। भुगतान बकाया में उठाए गए और बकाया वाले ऑर्डर दिखते हैं।','Requested orders':'अनुरोधित ऑर्डर','Approved, awaiting collection':'स्वीकृत, उठान की प्रतीक्षा','Actual loaded weight on collected orders':'उठाए गए ऑर्डर का वास्तविक लदा वजन','Order unavailable in your book':'आपके खाते में यह ऑर्डर उपलब्ध नहीं है','Ask Ops or Admin to check the order owner.':'ऑर्डर का बिक्री प्रतिनिधि जानने के लिए ऑप्स या एडमिन से संपर्क करें।','Estimate — awaiting approval':'अनुमान — स्वीकृति की प्रतीक्षा','Minimum quantity must not exceed maximum quantity.':'न्यूनतम मात्रा अधिकतम मात्रा से अधिक नहीं हो सकती।'});
+Object.assign(hi, {
+  'Sales rep': 'बिक्री प्रतिनिधि',
+  'Status shows fulfillment first, then payment. Payment due filters collected orders with an unpaid balance.': 'स्थिति पहले उठान और फिर भुगतान दिखाती है। भुगतान बकाया में उठाए गए और बकाया वाले ऑर्डर दिखते हैं।',
+  'Requested orders': 'अनुरोधित ऑर्डर',
+  'Approved, awaiting collection': 'स्वीकृत, उठान की प्रतीक्षा',
+  'Actual loaded weight on collected orders': 'उठाए गए ऑर्डर का वास्तविक लदा वजन',
+  'Order unavailable in your book': 'आपके खाते में यह ऑर्डर उपलब्ध नहीं है',
+  'Ask Ops or Admin to check the order owner.': 'ऑर्डर का बिक्री प्रतिनिधि जानने के लिए ऑप्स या एडमिन से संपर्क करें।',
+  'Estimate — awaiting approval': 'अनुमान — स्वीकृति की प्रतीक्षा',
+  'Minimum quantity must not exceed maximum quantity.': 'न्यूनतम मात्रा अधिकतम मात्रा से अधिक नहीं हो सकती।',
+
+  // Change 1: Public invoices
+  'Invoice link is invalid or unavailable.': 'चालान लिंक अमान्य है या उपलब्ध नहीं है।',
+  'This invoice link has expired.': 'इस चालान लिंक की अवधि समाप्त हो गई है।',
+  'Invoice link expired': 'चालान लिंक समाप्त',
+  'Invoice unavailable': 'चालान उपलब्ध नहीं',
+  'Could not load invoice': 'चालान लोड नहीं हो सका',
+
+  // Change 3: Archived filter
+  Archived: 'संग्रहीत',
+
+  // Change 4: Admin Sales Invoices module
+  'Dashboard view': 'डैशबोर्ड दृश्य',
+  'Sales Invoices': 'बिक्री चालान',
+  'All issued invoices': 'सभी जारी चालान',
+  'Total Sales': 'कुल बिक्री',
+  'Amount Paid': 'प्राप्त राशि',
+  'Amount Due': 'बकाया राशि',
+  'Total Compost Sold': 'कुल बेचा गया कम्पोस्ट',
+  'Received on active invoices': 'सक्रिय चालानों पर प्राप्त',
+  'Outstanding collectible balance': 'वसूलने योग्य बकाया राशि',
+  'Billed quantity on active invoices': 'सक्रिय चालानों पर बिल की मात्रा',
+  'Date range': 'तारीख सीमा',
+  'This Month': 'इस महीने',
+  'This Quarter': 'इस तिमाही',
+  'This Financial Year': 'इस वित्तीय वर्ष',
+  'Custom Date': 'कस्टम तारीख',
+  'Partially Paid': 'आंशिक भुगतान',
+  Unpaid: 'अदत्त',
+  'Select all': 'सभी चुनें',
+  'Select all invoices': 'सभी चालान चुनें',
+  Select: 'चुनें',
+  selected: 'चयनित',
+  'Clear Selection': 'चयन साफ़ करें',
+  'Export PDF': 'PDF निर्यात',
+  'Export Excel': 'Excel निर्यात',
+  'Exporting…': 'निर्यात हो रहा है…',
+  'Export is limited to 200 invoices at a time. Narrow your date range or selection and try again.': 'एक बार में अधिकतम 200 चालान निर्यात किए जा सकते हैं। तारीख सीमा या चयन कम करें।',
+  'No invoices match your filters.': 'इन फ़िल्टर से कोई चालान नहीं मिला।',
+  'Try changing the date range or status filter.': 'तारीख सीमा या स्थिति फ़िल्टर बदलकर देखें।',
+  'Invoices appear here once orders are picked up.': 'ऑर्डर उठाए जाने पर चालान यहाँ दिखाई देंगे।',
+  'Invoice Number': 'चालान संख्या',
+  'Party Name': 'पार्टी का नाम',
+  'Payment Status': 'भुगतान स्थिति',
+  Balance: 'बकाया',
+
+  // Change 7: Unified rejection
+  'Do not load — rejected': 'लोड न करें — अस्वीकृत',
+  'Rejected by': 'अस्वीकृतकर्ता',
+  'Rejected at': 'अस्वीकृति समय',
+  'Rejected — nothing due': 'अस्वीकृत — कुछ बकाया नहीं',
+  'Money has been received. Rejecting does not issue a refund.': 'राशि प्राप्त हो चुकी है। अस्वीकार करने से रिफंड नहीं होगा।',
+  'Weights by pickup date · receipts by payment date · current balances for selected orders. Rejected orders excluded.': 'वजन उठान तारीख के अनुसार · प्राप्त राशि भुगतान तारीख के अनुसार · चयनित ऑर्डर का वर्तमान बकाया। अस्वीकृत ऑर्डर शामिल नहीं हैं।',
+
+  // Change 8: Closed record / Open Record
+  'Closed record': 'बंद रिकॉर्ड',
+  'Open Record': 'रिकॉर्ड खोलें',
+  'Historical record opened (read-only)': 'ऐतिहासिक रिकॉर्ड खुला (केवल देखने योग्य)',
+  'This order has been picked up and is closed for operational editing. Open the record to inspect historical details in read-only mode.': 'यह ऑर्डर उठाया जा चुका है और संपादन के लिए बंद है। ऐतिहासिक विवरण देखने के लिए रिकॉर्ड खोलें।',
+  'Operational editing remains locked. Payment settlement and corrections are still available.': 'संपादन बंद रहता है। भुगतान निपटान और सुधार अभी भी उपलब्ध हैं।',
+  'Record status': 'रिकॉर्ड स्थिति',
+});
 const en: Record<string, string> = {
   legalName: 'Legal name',
   name: 'Brand name',

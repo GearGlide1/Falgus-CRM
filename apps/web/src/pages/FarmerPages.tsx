@@ -1,11 +1,13 @@
 import { Form } from '../components/Form';
-import { humanizeError } from '../../../../packages/shared/src/index';
-import { useState, type FormEvent } from 'react';
+import { useState, type SubmitEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Plus, Search, Phone, MessageSquare, Pencil, ChevronRight } from 'lucide-react';
 import {
-  due, normalizeMobile,
+  due,
+  humanizeError,
+  isRejectedStatus,
   money,
+  normalizeMobile,
   type Command,
   type Farmer,
   type State,
@@ -53,7 +55,7 @@ export function FarmersListPage({ s, user }: { s: State; user: User }) {
         </div>
       ),
     },
-    {key:'rep',header:t('Sales rep'),render:f=>userNames.get(f.by) || user.name},
+    { key: 'rep', header: t('Sales rep'), render: f => userNames.get(f.by) || user.name },
     { key: 'village', header: t('Village'), render: (f) => f.village },
     { key: 'district', header: t('District'), render: (f) => f.district || '—' },
     {
@@ -87,7 +89,7 @@ export function FarmersListPage({ s, user }: { s: State; user: User }) {
         }
       />
 
-      {user.role !== 'Sales' && <div className="field"><label htmlFor="farmers-rep">{t('Sales rep')}</label><select id="farmers-rep" value={rep} onChange={e=>setRep(e.target.value)}><option value="All">{t('All farmers')}</option>{s.users.map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select></div>}
+      {user.role !== 'Sales' && <div className="field"><label htmlFor="farmers-rep">{t('Sales rep')}</label><select id="farmers-rep" value={rep} onChange={e => setRep(e.target.value)}><option value="All">{t('All farmers')}</option>{s.users.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}</select></div>}
       <div className="filter-bar">
         <div className="search-box">
           <Search size={16} strokeWidth={1.75} aria-hidden="true" />
@@ -141,15 +143,18 @@ export function FarmerDetailPage({
 
   const orders = s.orders.filter((o) => o.farmerId === f.id);
   const ordersPager = usePagination(orders, f.id);
-  const totalKg = orders.filter(o => !['Cancelled','Rejected'].includes(o.status)).reduce((n, o) => n + o.kg, 0);
+  const totalKg = orders.filter(o => !isRejectedStatus(o.status)).reduce((n, o) => n + o.kg, 0);
   const totalPaid = orders.reduce((n, o) => n + o.received, 0);
   const totalDue = orders
-    .filter((o) => o.status !== 'Rejected' && o.status !== 'Cancelled')
+    .filter((o) => !isRejectedStatus(o.status))
     .reduce((n, o) => n + due(o), 0);
 
-  async function handleEdit(e: FormEvent<HTMLFormElement>) {
+  async function handleEdit(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
-    const d = Object.fromEntries(new FormData(e.currentTarget));
+    const d: Record<string, string> = {};
+    new FormData(e.currentTarget).forEach((value, key) => {
+      d[key] = typeof value === 'string' ? value : value.name;
+    });
     setBusy(true);
     setError('');
     try {
@@ -335,10 +340,13 @@ export function AddFarmerPage({
   const [duplicate, setDuplicate] = useState<Farmer | null>(null);
   useUnsavedGuard(dirty);
 
-  async function handleSubmit(e: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
-    const data = Object.fromEntries(new FormData(e.currentTarget));
-    const existing = s.farmers.find(f => f.mobile === normalizeMobile(String(data.mobile || '')));
+    const data: Record<string, string> = {};
+    new FormData(e.currentTarget).forEach((value, key) => {
+      data[key] = typeof value === 'string' ? value : value.name;
+    });
+    const existing = s.farmers.find((f) => f.mobile === normalizeMobile(data.mobile || ''));
     setDuplicate(existing || null);
     if (existing) { document.getElementById('af-mobile')?.focus(); return; }
     setBusy(true);
@@ -370,7 +378,7 @@ export function AddFarmerPage({
             </div>
             <div className="field">
               <label htmlFor="af-mobile">{t('Mobile number')}</label>
-              <input id="af-mobile" name="mobile" type="tel" inputMode="numeric" required aria-invalid={Boolean(duplicate)} aria-describedby={duplicate?'duplicate-mobile':undefined} onChange={() => setDuplicate(null)} />
+              <input id="af-mobile" name="mobile" type="tel" inputMode="numeric" required aria-invalid={Boolean(duplicate)} aria-describedby={duplicate ? 'duplicate-mobile' : undefined} onChange={() => setDuplicate(null)} />
               {duplicate && <div id="duplicate-mobile" className="field-error" role="alert">{t('This mobile number is already registered.')} {duplicate.name} <Link to={`/farmer/${duplicate.id}`}>{t('Open that farmer')}</Link></div>}
             </div>
             <div className="field">

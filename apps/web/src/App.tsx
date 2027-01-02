@@ -13,8 +13,11 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import {
-  money, selectKpis, humanizeError,
+  money,
+  selectKpis,
+  humanizeError,
   due,
+  isRejectedStatus,
   statuses,
   type Command,
   type Order,
@@ -35,6 +38,7 @@ import {
   KpiCard,
   PageHeader,
   ResetFilterButton,
+  SegmentedControl,
   Sheet,
   Skeleton,
   StatusChip,
@@ -52,6 +56,8 @@ const FOCUSED_PAGES = new Set(['new', 'add-farmer', 'pay', 'review']);
 const PaymentLog = lazy(() => import('./PaymentLog'));
 const Reports = lazy(() => import('./Reports'));
 const Team = lazy(() => import('./Team'));
+const SalesInvoices = lazy(() => import('./pages/SalesInvoices'));
+const PublicInvoicePage = lazy(() => import('./pages/PublicInvoicePage'));
 const ActivityPage = lazy(() => import('./pages/AdminPages').then((module) => ({ default: module.ActivityPage })));
 const InvoicePage = lazy(() => import('./pages/AdminPages').then((module) => ({ default: module.InvoicePage })));
 const PricePage = lazy(() => import('./pages/AdminPages').then((module) => ({ default: module.PricePage })));
@@ -67,7 +73,7 @@ export default function App() {
 
   const [online, setOnline] = useState(navigator.onLine);
   const [user, setUser] = useState<User | null>(null);
-  const [ready, setReady] = useState(false);
+  const [ready, setReady] = useState(() => location.pathname.split('/').filter(Boolean)[0] === 'i');
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebouncedValue(search);
   const [filter, setFilter] = useState('All');
@@ -84,12 +90,13 @@ export default function App() {
   const page = parts[0] || 'home';
   const id = parts[1];
 
+  const isPublicInvoiceRoute = page === 'i';
   const isAuthRoute =
     location.pathname === '/' ||
     page === 'login' ||
     page === 'admin' ||
     page === 'staff';
-  const isPublicRoute = isAuthRoute || page === 'gate';
+  const isPublicRoute = isAuthRoute || page === 'gate' || isPublicInvoiceRoute;
 
   useEffect(() => {
     const update = () => setOnline(navigator.onLine);
@@ -102,12 +109,13 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (isPublicInvoiceRoute) return;
     api
       .me()
       .then(setUser)
-      .catch(e => setToast({tone:'error',text:humanizeError(e)}))
+      .catch((e) => setToast({ tone: 'error', text: humanizeError(e) }))
       .finally(() => setReady(true));
-  }, []);
+  }, [isPublicInvoiceRoute]);
 
   // Redirect unauthenticated users away from protected routes, and authenticated users away from auth routes
   useEffect(() => {
@@ -124,13 +132,13 @@ export default function App() {
     localStorage.setItem('theme', theme);
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      const entryScreen = ready && !user;
+      const entryScreen = ready && !user && !isPublicInvoiceRoute;
       meta.setAttribute(
         'content',
         entryScreen ? '#3262D7' : theme === 'dark' ? '#1B2431' : '#F5F6FA',
       );
     }
-  }, [theme, ready, user]);
+  }, [theme, ready, user, isPublicInvoiceRoute]);
 
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -138,8 +146,8 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const id = setTimeout(() => setToast(null), 4000);
-    return () => clearTimeout(id);
+    const timer = setTimeout(() => setToast(null), 4000);
+    return () => clearTimeout(timer);
   }, [toast]);
 
   const {
@@ -149,19 +157,21 @@ export default function App() {
   } = useQuery({
     queryKey: ['state', user?.id],
     queryFn: ({ signal }) => api.read(signal),
-    enabled: Boolean(user),
+    enabled: Boolean(user) && !isPublicInvoiceRoute,
     staleTime: 15000,
     retry: false,
   });
 
   useEffect(() => {
-    if (error?.message === 'Session expired') {
-      void api.logout().catch(() => {});
+    if (error?.message !== 'Session expired') return;
+    const timer = window.setTimeout(() => {
+      void api.logout().catch(() => { });
       qc.clear();
       setUser(null);
       setToast({ tone: 'error', text: 'Session expired. Please sign in again.' });
       nav('/', { replace: true });
-    }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [error, qc, nav]);
 
   async function login(r: Role, mobile: string, password: string) {
@@ -198,19 +208,24 @@ export default function App() {
     const stateKey = ['state', user?.id];
     let previous: State | undefined;
     try {
-      if (c.id && (c.action === 'farmer.edit' || ['order.approve', 'order.reject', 'order.cancel', 'order.pickup'].includes(c.action))) {
+      // Only farmer edits update optimistically; money, approval, rejection, pickup, price, and record-open wait for server.
+      if (c.id && c.action === 'farmer.edit') {
         await qc.cancelQueries({ queryKey: stateKey });
         previous = qc.getQueryData<State>(stateKey);
         if (previous) {
           const next: State = { ...previous };
-          if (c.action === 'farmer.edit') {
-            next.farmers = previous.farmers.map((farmer) => farmer.id === c.id
-              ? { ...farmer, ...Object.fromEntries(['name', 'mobile', 'village', 'address', 'district'].filter((field) => typeof c.data[field] === 'string').map((field) => [field, c.data[field]])) }
-              : farmer);
-          } else {
-            const status = ({ 'order.approve': 'Approved', 'order.reject': 'Rejected', 'order.cancel': 'Cancelled', 'order.pickup': 'Picked up' } as const)[c.action as 'order.approve' | 'order.reject' | 'order.cancel' | 'order.pickup'];
-            next.orders = previous.orders.map((order) => order.id === c.id ? { ...order, status } : order);
-          }
+          next.farmers = previous.farmers.map((farmer) =>
+            farmer.id === c.id
+              ? {
+                  ...farmer,
+                  ...Object.fromEntries(
+                    ['name', 'mobile', 'village', 'address', 'district']
+                      .filter((field) => typeof c.data[field] === 'string')
+                      .map((field) => [field, c.data[field]]),
+                  ),
+                }
+              : farmer,
+          );
           qc.setQueryData(stateKey, next);
         }
       }
@@ -227,6 +242,24 @@ export default function App() {
     } finally {
       pending.current = false;
     }
+  }
+
+  // Public, unauthenticated invoice view (never redirects to login)
+  if (isPublicInvoiceRoute) {
+    return (
+      <Suspense
+        fallback={
+          <div className="public-invoice-shell">
+            <main className="public-invoice-main" role="status" aria-label={t('Loading')}>
+              <Skeleton height={80} />
+              <Skeleton height={380} />
+            </main>
+          </div>
+        }
+      >
+        <PublicInvoicePage token={id || ''} />
+      </Suspense>
+    );
   }
 
   if (!ready) {
@@ -280,17 +313,27 @@ export default function App() {
   let body: ReactNode;
 
   if (isLoading || (!s && !error)) {
-    body = <div role="status" aria-label={t('Loading')} aria-busy="true">
-      <Skeleton height={44} />
-      {page === 'home' && <div className="kpi-grid">
-        {Array.from({ length: 4 }, (_, index) => <Skeleton key={index} height={130} />)}
-      </div>}
-      {(page === 'farmer' || page === 'order') && <div className="kpi-grid">
-        {Array.from({ length: 3 }, (_, index) => <Skeleton key={index} height={100} />)}
-      </div>}
-      {(page === 'home' || page === 'farmers') && <Skeleton height={48} />}
-      <Skeleton height={page === 'home' || page === 'farmers' ? 360 : 300} />
-    </div>;
+    body = (
+      <div role="status" aria-label={t('Loading')} aria-busy="true">
+        <Skeleton height={44} />
+        {page === 'home' && (
+          <div className="kpi-grid">
+            {Array.from({ length: 4 }, (_, index) => (
+              <Skeleton key={index} height={130} />
+            ))}
+          </div>
+        )}
+        {(page === 'farmer' || page === 'order') && (
+          <div className="kpi-grid">
+            {Array.from({ length: 3 }, (_, index) => (
+              <Skeleton key={index} height={100} />
+            ))}
+          </div>
+        )}
+        {(page === 'home' || page === 'farmers') && <Skeleton height={48} />}
+        <Skeleton height={page === 'home' || page === 'farmers' ? 360 : 300} />
+      </div>
+    );
   } else if (!s) {
     body = (
       <Card>
@@ -305,288 +348,409 @@ export default function App() {
       </Card>
     );
   } else if (page === 'home') {
-    const userNames = new Map(s.users.map((person) => [person.id, person.name]));
-    const query = debouncedSearch.trim().toLowerCase();
-    const list = s.orders.filter(
-      (o) =>
-        (rep === 'All' || o.by === rep) &&
-        (filter === 'All' ||
-          (filter === 'Payment due' ? o.status === 'Picked up' && due(o) > 0 : o.status === filter)) &&
-        (!query || `${o.farmerName} ${o.number} ${o.token} ${o.vehicle}`.toLowerCase().includes(query)),
-    );
-
-    const {awaitingApproval:awaitingCount,approvedCount,pickedUpKg:pickedKg,dueAmount:outstanding,dueOrderCount}=selectKpis(list);
-
-    const columns: Column<Order>[] = [
-      {
-        key: 'farmer',
-        header: t('Farmer'),
-        render: (o) => (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <Avatar name={o.farmerName} size="sm" />
-            <div>
-              <strong style={{ display: 'block' }}>{o.farmerName}</strong>
-              <small className="tabular">
-                {o.number}
-                {o.token
-                  ? ` · ${o.token}`
-                  : o.status === 'Requested'
-                    ? ` · ${t('Awaiting approval')}`
-                    : ''}
-              </small>
-            </div>
+    const isInvoicesTab = id === 'invoices';
+    if (isInvoicesTab && user.role !== 'Admin') {
+      body = restrictedCard;
+    } else if (isInvoicesTab && user.role === 'Admin') {
+      body = (
+        <>
+          <PageHeader
+            title={t('Sales Invoices')}
+            meta={
+              <span>
+                {t('All issued invoices')} · {user.name}
+              </span>
+            }
+          />
+          <div className="home-module-switch">
+            <SegmentedControl
+              label={t('Dashboard view')}
+              value="invoices"
+              onChange={(next) => nav(next === 'invoices' ? '/home/invoices' : '/home')}
+              options={[
+                { value: 'orders', label: t('Orders') },
+                { value: 'invoices', label: t('Sales Invoices') },
+              ]}
+            />
           </div>
-        ),
-      },
-      {key:'rep',header:t('Sales rep'),render:o => userNames.get(o.by) || user.name},
-      {
-        key: 'qty',
-        header: t('Quantity'),
-        render: (o) => (
-          <div>
-            <strong className="tabular">{o.kg.toLocaleString('en-IN')} kg</strong>
-            <small style={{ display: 'block' }}>{formatDateShort(o.date)}</small>
-          </div>
-        ),
-      },
-      {
-        key: 'status',
-        header: t('Status'),
-        render: (o) => <StatusChip order={o} />,
-      },
-      {
-        key: 'amount',
-        header: t('Amount'),
-        render: (o) => {
-          const amt = getOrderAmountDisplay(o);
-          if (!amt) return <small>—</small>;
-          return (
-            <div className="amount-cell">
-              <strong className="tabular">{amt.primary}</strong>
-              {amt.secondary && <small className="tabular">{amt.secondary}</small>}
+          <SalesInvoices s={s} />
+        </>
+      );
+    } else {
+      const userNames = new Map(s.users.map((person) => [person.id, person.name]));
+      const query = debouncedSearch.trim().toLowerCase();
+      const filterOptions =
+        user.role === 'Ops'
+          ? ['All', 'Requested', 'Approved']
+          : user.role === 'Admin'
+            ? ['All', ...statuses, 'Payment due', 'Archived']
+            : ['All', ...statuses, 'Payment due'];
+      const effectiveFilter = filterOptions.includes(filter) ? filter : 'All';
+
+      const list = s.orders.filter(
+        (o) =>
+          (rep === 'All' || o.by === rep) &&
+          (effectiveFilter === 'All' ||
+            (effectiveFilter === 'Payment due'
+              ? o.status === 'Picked up' && due(o) > 0
+              : effectiveFilter === 'Archived'
+                ? o.status === 'Picked up' || isRejectedStatus(o.status)
+                : effectiveFilter === 'Rejected'
+                  ? isRejectedStatus(o.status)
+                  : o.status === effectiveFilter)) &&
+          (!query ||
+            `${o.farmerName} ${o.number} ${o.token} ${o.vehicle}`.toLowerCase().includes(query)),
+      );
+
+      const {
+        awaitingApproval: awaitingCount,
+        approvedCount,
+        pickedUpKg: pickedKg,
+        dueAmount: outstanding,
+        dueOrderCount,
+      } = selectKpis(list);
+
+      const columns: Column<Order>[] = [
+        {
+          key: 'farmer',
+          header: t('Farmer'),
+          render: (o) => (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <Avatar name={o.farmerName} size="sm" />
+              <div>
+                <strong style={{ display: 'block' }}>{o.farmerName}</strong>
+                <small className="tabular">
+                  {o.number}
+                  {o.token
+                    ? ` · ${o.token}`
+                    : o.status === 'Requested'
+                      ? ` · ${t('Awaiting approval')}`
+                      : ''}
+                </small>
+              </div>
             </div>
-          );
+          ),
         },
-      },
-      {
-        key: 'go',
-        header: '',
-        width: '44px',
-        render: () => <ChevronRight size={16} color="var(--text-muted)" />,
-      },
-    ];
+        { key: 'rep', header: t('Sales rep'), render: (o) => userNames.get(o.by) || user.name },
+        {
+          key: 'qty',
+          header: t('Quantity'),
+          render: (o) => (
+            <div>
+              <strong className="tabular">{o.kg.toLocaleString('en-IN')} kg</strong>
+              <small style={{ display: 'block' }}>{formatDateShort(o.date)}</small>
+            </div>
+          ),
+        },
+        {
+          key: 'status',
+          header: t('Status'),
+          render: (o) => <StatusChip order={o} />,
+        },
+        {
+          key: 'amount',
+          header: t('Amount'),
+          render: (o) => {
+            const amt = getOrderAmountDisplay(o);
+            if (!amt) return <small>—</small>;
+            return (
+              <div className="amount-cell">
+                <strong className="tabular">{amt.primary}</strong>
+                {amt.secondary && <small className="tabular">{amt.secondary}</small>}
+              </div>
+            );
+          },
+        },
+        {
+          key: 'go',
+          header: '',
+          width: '44px',
+          render: () => <ChevronRight size={16} color="var(--text-muted)" />,
+        },
+      ];
 
-    body = (
-      <>
-        <PageHeader
-          title={t('Orders')}
-          meta={<span>{t(user.role === 'Sales' ? 'My book' : 'All orders')} · {user.name} · {t('Order numbers are unique identifiers.')}</span>}
-          action={
-            user.role !== 'Ops' ? (
-              <Link to="/new" className="btn primary">
-                <Plus size={16} />
-                {t('New order')}
-              </Link>
-            ) : undefined
-          }
-        />
+      body = (
+        <>
+          <PageHeader
+            title={t('Orders')}
+            meta={
+              <span>
+                {t(user.role === 'Sales' ? 'My book' : 'All orders')} · {user.name} ·{' '}
+                {t('Order numbers are unique identifiers.')}
+              </span>
+            }
+            action={
+              user.role !== 'Ops' ? (
+                <Link to="/new" className="btn primary">
+                  <Plus size={16} />
+                  {t('New order')}
+                </Link>
+              ) : undefined
+            }
+          />
 
-        {user.role === 'Ops' &&
-          (awaitingCount > 0 ? (
+          {user.role === 'Admin' && (
+            <div className="home-module-switch">
+              <SegmentedControl
+                label={t('Dashboard view')}
+                value="orders"
+                onChange={(next) => nav(next === 'invoices' ? '/home/invoices' : '/home')}
+                options={[
+                  { value: 'orders', label: t('Orders') },
+                  { value: 'invoices', label: t('Sales Invoices') },
+                ]}
+              />
+            </div>
+          )}
+
+          {user.role === 'Ops' &&
+            (awaitingCount > 0 ? (
+              <button
+                type="button"
+                className="ops-hero-banner"
+                onClick={() => {
+                  setFilter('Requested');
+                  setSearch('');
+                  document
+                    .getElementById('orders-list')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+              >
+                <div className="ops-hero-icon" aria-hidden="true">
+                  <Clock size={24} strokeWidth={1.75} />
+                </div>
+                <div className="ops-hero-copy">
+                  <span className="ops-hero-count tabular">{awaitingCount}</span>
+                  <span className="ops-hero-title">
+                    {awaitingCount === 1
+                      ? t('order awaiting approval')
+                      : t('orders awaiting approval')}
+                  </span>
+                  <span className="ops-hero-sub">{t('Review pending orders')}</span>
+                </div>
+                <span className="ops-hero-cta" aria-hidden="true">
+                  <ArrowRight size={20} strokeWidth={2} />
+                </span>
+              </button>
+            ) : (
+              <div className="ops-hero-banner ops-hero-caught-up" role="status">
+                <div className="ops-hero-icon" aria-hidden="true">
+                  <CheckCircle2 size={24} strokeWidth={1.75} />
+                </div>
+                <div className="ops-hero-copy">
+                  <span className="ops-hero-title">{t('All caught up')}</span>
+                  <span className="ops-hero-sub">{t('No orders waiting for approval.')}</span>
+                </div>
+              </div>
+            ))}
+
+          <p className="scope-note">
+            {t(
+              effectiveFilter !== 'All' || search || rep !== 'All'
+                ? 'Totals for filtered orders'
+                : 'Totals for all orders in this book',
+            )}
+          </p>
+          <div className="kpi-grid">
+            <KpiCard
+              label={t('Awaiting approval')}
+              meta={t('Requested orders')}
+              value={awaitingCount}
+              icon={<Clock size={22} strokeWidth={1.75} />}
+            />
+            <KpiCard
+              label={t('Approved orders')}
+              meta={t('Approved, awaiting collection')}
+              value={approvedCount}
+              icon={<CheckCircle2 size={22} strokeWidth={1.75} />}
+            />
+            <KpiCard
+              label={t('Compost picked up')}
+              meta={t('Actual loaded weight on collected orders')}
+              value={`${pickedKg.toLocaleString('en-IN')} kg`}
+              icon={<Truck size={22} strokeWidth={1.75} />}
+            />
+            <KpiCard
+              label={t('Outstanding balance')}
+              meta={`${dueOrderCount} ${t('orders · approved and collected')}`}
+              value={money(outstanding)}
+              icon={<Wallet size={22} strokeWidth={1.75} />}
+            />
+          </div>
+
+          {user.role !== 'Sales' && (
+            <div className="field">
+              <label htmlFor="orders-rep">{t('Sales rep')}</label>
+              <select id="orders-rep" value={rep} onChange={(e) => setRep(e.target.value)}>
+                <option value="All">{t('All orders')}</option>
+                {s.users.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.id === user.id ? `${t('My book')} · ` : ''}
+                    {u.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          <small>
+            {t(
+              'Status shows fulfillment first, then payment. Payment due filters collected orders with an unpaid balance.',
+            )}
+          </small>
+          <div id="orders-list" className="filter-bar">
+            <div className="search-box">
+              <Search size={16} strokeWidth={1.75} aria-hidden="true" />
+              <input
+                aria-label={t('Search by farmer, order number, token, or vehicle')}
+                placeholder={t('Search orders')}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
             <button
               type="button"
-              className="ops-hero-banner"
-              onClick={() => {
-                setFilter('Requested');
-                setSearch('');
-                document.getElementById('orders-list')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-              }}
+              className="filter-trigger"
+              aria-pressed={effectiveFilter !== 'All'}
+              onClick={() => setFilterSheetOpen(true)}
             >
-              <div className="ops-hero-icon" aria-hidden="true">
-                <Clock size={24} strokeWidth={1.75} />
-              </div>
-              <div className="ops-hero-copy">
-                <span className="ops-hero-count tabular">{awaitingCount}</span>
-                <span className="ops-hero-title">
-                  {awaitingCount === 1
-                    ? t('order awaiting approval')
-                    : t('orders awaiting approval')}
-                </span>
-                <span className="ops-hero-sub">{t('Review pending orders')}</span>
-              </div>
-              <span className="ops-hero-cta" aria-hidden="true">
-                <ArrowRight size={20} strokeWidth={2} />
-              </span>
+              <SlidersHorizontal size={15} />
+              {effectiveFilter === 'All' ? t('Status') : t(effectiveFilter)}
             </button>
-          ) : (
-            <div className="ops-hero-banner ops-hero-caught-up" role="status">
-              <div className="ops-hero-icon" aria-hidden="true">
-                <CheckCircle2 size={24} strokeWidth={1.75} />
-              </div>
-              <div className="ops-hero-copy">
-                <span className="ops-hero-title">{t('All caught up')}</span>
-                <span className="ops-hero-sub">{t('No orders waiting for approval.')}</span>
-              </div>
-            </div>
-          ))}
-
-        <p className="scope-note">{t(filter !== 'All' || search || rep !== 'All' ? 'Totals for filtered orders' : 'Totals for all orders in this book')}</p>
-        <div className="kpi-grid">
-          <KpiCard
-            label={t('Awaiting approval')}
-            meta={t('Requested orders')}
-            value={awaitingCount}
-            icon={<Clock size={22} strokeWidth={1.75} />}
-          />
-          <KpiCard
-            label={t('Approved orders')}
-            meta={t('Approved, awaiting collection')}
-            value={approvedCount}
-            icon={<CheckCircle2 size={22} strokeWidth={1.75} />}
-          />
-          <KpiCard
-            label={t('Compost picked up')}
-            meta={t('Actual loaded weight on collected orders')}
-            value={`${pickedKg.toLocaleString('en-IN')} kg`}
-            icon={<Truck size={22} strokeWidth={1.75} />}
-          />
-          <KpiCard
-            label={t('Outstanding balance')}
-            meta={`${dueOrderCount} ${t('orders · approved and collected')}`}
-            value={money(outstanding)}
-            icon={<Wallet size={22} strokeWidth={1.75} />}
-          />
-        </div>
-
-        {user.role !== 'Sales' && <div className="field"><label htmlFor="orders-rep">{t('Sales rep')}</label><select id="orders-rep" value={rep} onChange={e=>setRep(e.target.value)}><option value="All">{t('All orders')}</option>{s.users.map(u=><option key={u.id} value={u.id}>{u.id===user.id?`${t('My book')} · `:''}{u.name}</option>)}</select></div>}
-        <small>{t('Status shows fulfillment first, then payment. Payment due filters collected orders with an unpaid balance.')}</small>
-        <div id="orders-list" className="filter-bar">
-          <div className="search-box">
-            <Search size={16} strokeWidth={1.75} aria-hidden="true" />
-            <input
-              aria-label={t('Search by farmer, order number, token, or vehicle')}
-              placeholder={t('Search orders')}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
+            {(effectiveFilter !== 'All' || search) && (
+              <ResetFilterButton
+                onClick={() => {
+                  setFilter('All');
+                  setSearch('');
+                }}
+              />
+            )}
           </div>
-          <button
-            type="button"
-            className="filter-trigger"
-            aria-pressed={filter !== 'All'}
-            onClick={() => setFilterSheetOpen(true)}
-          >
-            <SlidersHorizontal size={15} />
-            {filter === 'All' ? t('Status') : t(filter)}
-          </button>
-          {(filter !== 'All' || search) && (
-            <ResetFilterButton
-              onClick={() => {
-                setFilter('All');
-                setSearch('');
+
+          <Card flush>
+            <DataTable
+              rows={list}
+              columns={columns}
+              resetKey={`${search}-${effectiveFilter}-${rep}`}
+              onRowClick={(o) => nav(`/order/${o.id}`)}
+              emptyTitle={
+                effectiveFilter !== 'All' || search
+                  ? t('No orders match your filters.')
+                  : t('No orders here yet.')
+              }
+              emptyDescription={
+                effectiveFilter !== 'All' || search
+                  ? t('Try clearing your search or status filter.')
+                  : undefined
+              }
+              mobileRow={(o) => {
+                const amt = getOrderAmountDisplay(o);
+                return (
+                  <Link className="list-row" key={o.id} to={`/order/${o.id}`}>
+                    <Avatar name={o.farmerName} size="sm" />
+                    <div className="list-row-main">
+                      <span className="list-row-title">{o.farmerName}</span>
+                      <span className="list-row-sub tabular">
+                        {o.kg.toLocaleString('en-IN')} kg · {formatDateShort(o.date)}
+                      </span>
+                      <StatusChip order={o} />
+                    </div>
+                    <div className="list-row-end">
+                      {!amt ? (
+                        <small>—</small>
+                      ) : (
+                        <>
+                          <strong className="tabular">{amt.primary}</strong>
+                          {amt.secondary && <small className="tabular">{amt.secondary}</small>}
+                        </>
+                      )}
+                    </div>
+                  </Link>
+                );
               }}
             />
-          )}
-        </div>
+          </Card>
 
-        <Card flush>
-          <DataTable
-            rows={list}
-            columns={columns}
-            resetKey={`${search}-${filter}-${rep}`}
-            onRowClick={(o) => nav(`/order/${o.id}`)}
-            emptyTitle={filter !== 'All' || search ? t('No orders match your filters.') : t('No orders here yet.')}
-            emptyDescription={
-              filter !== 'All' || search ? t('Try clearing your search or status filter.') : undefined
+          <Sheet
+            open={filterSheetOpen}
+            title={t('Status')}
+            onClose={() => setFilterSheetOpen(false)}
+            footer={
+              <>
+                <ResetFilterButton onClick={() => setFilter('All')} />
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => setFilterSheetOpen(false)}
+                >
+                  {t('Apply')}
+                </button>
+              </>
             }
-            mobileRow={(o) => {
-              const amt = getOrderAmountDisplay(o);
-              return (
-                <Link className="list-row" key={o.id} to={`/order/${o.id}`}>
-                  <Avatar name={o.farmerName} size="sm" />
-                  <div className="list-row-main">
-                    <span className="list-row-title">{o.farmerName}</span>
-                    <span className="list-row-sub tabular">
-                      {o.kg.toLocaleString('en-IN')} kg · {formatDateShort(o.date)}
-                    </span>
-                    <StatusChip order={o} />
-                  </div>
-                  <div className="list-row-end">
-                    {!amt ? (
-                      <small>—</small>
-                    ) : (
-                      <>
-                        <strong className="tabular">{amt.primary}</strong>
-                        {amt.secondary && <small className="tabular">{amt.secondary}</small>}
-                      </>
-                    )}
-                  </div>
-                </Link>
-              );
-            }}
-          />
-        </Card>
-
-        <Sheet
-          open={filterSheetOpen}
-          title={t('Status')}
-          onClose={() => setFilterSheetOpen(false)}
-          footer={
-            <>
-              <ResetFilterButton onClick={() => setFilter('All')} />
-              <button
-                type="button"
-                className="primary"
-                onClick={() => setFilterSheetOpen(false)}
-              >
-                {t('Apply')}
-              </button>
-            </>
-          }
-        >
-          <div className="filter-chips">
-            {['All', ...statuses, 'Payment due'].map((st) => (
-              <button
-                key={st}
-                type="button"
-                className="filter-pill"
-                aria-pressed={filter === st}
-                onClick={() => setFilter(st)}
-              >
-                {t(st)}
-              </button>
-            ))}
-          </div>
-        </Sheet>
-      </>
-    );
+          >
+            <div className="filter-chips">
+              {filterOptions.map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  className="filter-pill"
+                  aria-pressed={effectiveFilter === st}
+                  onClick={() => setFilter(st)}
+                >
+                  {t(st)}
+                </button>
+              ))}
+            </div>
+          </Sheet>
+        </>
+      );
+    }
   } else if (page === 'farmers') {
-    body = <FarmersListPage s={s} user={user} />;
+    body = user.role === 'Ops' ? restrictedCard : <FarmersListPage s={s} user={user} />;
   } else if (page === 'add-farmer') {
     body = user.role === 'Ops' ? restrictedCard : <AddFarmerPage run={run} s={s} />;
   } else if (page === 'farmer') {
-    const f = s.farmers.find((x) => x.id === id);
-    body = f ? (
-      <FarmerDetailPage f={f} s={s} run={run} />
-    ) : (
-      <Card>
-        <EmptyState title={t('Farmer not found')} />
-      </Card>
-    );
+    if (user.role === 'Ops') {
+      body = restrictedCard;
+    } else {
+      const f = s.farmers.find((x) => x.id === id);
+      body = f ? (
+        <FarmerDetailPage f={f} s={s} run={run} />
+      ) : (
+        <Card>
+          <EmptyState title={t('Farmer not found')} />
+        </Card>
+      );
+    }
   } else if (page === 'new') {
     body = user.role === 'Ops' ? restrictedCard : <NewOrder s={s} run={run} userId={user.id} />;
   } else if (page === 'gate') {
     body = user.role === 'Sales' ? restrictedCard : <GateCheckView online={online} initialToken={id} />;
   } else if (page === 'order') {
     const o = s.orders.find((x) => x.id === id);
-    body = o ? <OrderDetailPage key={o.id} o={o} s={s} user={user} run={run} /> : <Card><EmptyState title={t('Order unavailable in your book')} description={t('Ask Ops or Admin to check the order owner.')} /></Card>;
+    body = o ? (
+      <OrderDetailPage key={o.id} o={o} s={s} user={user} run={run} />
+    ) : (
+      <Card>
+        <EmptyState
+          title={t('Order unavailable in your book')}
+          description={t('Ask Ops or Admin to check the order owner.')}
+        />
+      </Card>
+    );
   } else if (page === 'review') {
     const o = s.orders.find((x) => x.id === id);
     body =
       user.role === 'Sales' ? (
         restrictedCard
       ) : o ? (
-        <ReviewOrderPage key={o.id} o={o} settings={s.settings} run={run} activityDates={new Set(s.orders.map((x) => x.date))} />
+        <ReviewOrderPage
+          key={o.id}
+          o={o}
+          user={user}
+          settings={s.settings}
+          run={run}
+          activityDates={new Set(s.orders.map((x) => x.date))}
+        />
       ) : (
         <NotFoundPage />
       );
@@ -601,9 +765,9 @@ export default function App() {
         <NotFoundPage />
       );
   } else if (page === 'payments') {
-    body = user.role === 'Sales' ? restrictedCard : <PaymentLog s={s} user={user} />;
+    body = user.role !== 'Admin' ? restrictedCard : <PaymentLog s={s} user={user} />;
   } else if (page === 'price') {
-    body = user.role === 'Sales' ? restrictedCard : <PricePage s={s} run={run} />;
+    body = user.role !== 'Admin' ? restrictedCard : <PricePage s={s} run={run} />;
   } else if (page === 'team') {
     body = user.role !== 'Admin' ? restrictedCard : <Team s={s} run={run} />;
   } else if (page === 'settings') {
@@ -656,7 +820,14 @@ export default function App() {
           {toast.text}
         </Banner>
       )}
-      <Suspense fallback={<div role="status" aria-label={t('Loading')}><Skeleton height={44} /><Skeleton height={300} /></div>}>
+      <Suspense
+        fallback={
+          <div role="status" aria-label={t('Loading')}>
+            <Skeleton height={44} />
+            <Skeleton height={300} />
+          </div>
+        }
+      >
         {body}
       </Suspense>
     </Shell>

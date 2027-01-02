@@ -13,15 +13,38 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import {
+  INVOICE_EXPORT_MAX_IDS,
+  apply,
   autoPassword,
   check,
-  apply,
+  isOpsVisibleOrder,
   phone,
+  todayIST,
   type Command,
+  type Order,
   type User,
 } from '../../../packages/shared/src/index.js';
-import { initialize, RateLimitModel, state, transact, LiveRepository, userById, userByMobile, farmerByMobile } from './store.js';
-import { invoiceLink, pdf, verifyLink } from './invoices.js';
+import {
+  initialize,
+  RateLimitModel,
+  state,
+  transact,
+  LiveRepository,
+  userById,
+  userByMobile,
+  farmerByMobile,
+} from './store.js';
+import {
+  buildPublicInvoicePayload,
+  bulkPdf,
+  bulkXlsx,
+  createPublicInvoiceToken,
+  pdf,
+  publicInvoicePdfPath,
+  publicInvoiceUrl,
+  verifyLink,
+  verifyPublicInvoiceToken,
+} from './invoices.js';
 import { registerHealthRoutes } from './health.js';
 
 const BCRYPT_ROUNDS = 12;
@@ -50,7 +73,10 @@ class MongoRateLimitStore implements Store {
   async increment(key: string): Promise<ClientRateLimitInfo> {
     const id = `${this.prefix}:${key}`;
     const now = Date.now();
-    const doc = await RateLimitModel.findById(id).lean() as { totalHits: number; resetTime: Date } | null;
+    const doc = (await RateLimitModel.findById(id).lean()) as {
+      totalHits: number;
+      resetTime: Date;
+    } | null;
     if (!doc || doc.resetTime.getTime() <= now) {
       const resetTime = new Date(now + this.windowMs);
       await RateLimitModel.findByIdAndUpdate(
@@ -60,11 +86,11 @@ class MongoRateLimitStore implements Store {
       );
       return { totalHits: 1, resetTime };
     }
-    const updated = await RateLimitModel.findByIdAndUpdate(
+    const updated = (await RateLimitModel.findByIdAndUpdate(
       id,
       { $inc: { totalHits: 1 } },
       { returnDocument: 'after' },
-    ).lean() as { totalHits: number; resetTime: Date };
+    ).lean()) as { totalHits: number; resetTime: Date };
     return { totalHits: updated.totalHits, resetTime: updated.resetTime };
   }
   async decrement(key: string): Promise<void> {
@@ -114,10 +140,7 @@ const jwtSecret = process.env.JWT_SECRET || '';
 const sessionSecret = process.env.SESSION_SECRET || jwtSecret;
 
 const PRODUCTION_FRONTEND_ORIGIN = 'https://falguscrm.vercel.app';
-const LOCAL_FRONTEND_ORIGINS = [
-  'http://127.0.0.1:5173',
-  'http://localhost:5173',
-];
+const LOCAL_FRONTEND_ORIGINS = ['http://127.0.0.1:5173', 'http://localhost:5173'];
 
 function normalizeOrigin(value: string): string | null {
   try {
@@ -127,17 +150,28 @@ function normalizeOrigin(value: string): string | null {
   }
 }
 
-const allowedOrigins = new Set(
-  [
-    ...(process.env.NODE_ENV === 'production' ? [PRODUCTION_FRONTEND_ORIGIN] : []),
-    ...(process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
-      ? LOCAL_FRONTEND_ORIGINS
-      : []),
-    ...(process.env.APP_ORIGIN || '').split(','),
-  ]
-    .map(normalizeOrigin)
-    .filter((origin): origin is string => Boolean(origin)),
-);
+const configuredAppOrigins = (process.env.APP_ORIGIN || '')
+  .split(',')
+  .map(normalizeOrigin)
+  .filter((origin): origin is string => Boolean(origin));
+
+const allowedOrigins = new Set([
+  ...(process.env.NODE_ENV === 'production' ? [PRODUCTION_FRONTEND_ORIGIN] : []),
+  ...(process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
+    ? LOCAL_FRONTEND_ORIGINS
+    : []),
+  ...configuredAppOrigins,
+]);
+
+function resolveFrontendOrigin(req: Request): string {
+  const explicit = normalizeOrigin(process.env.FRONTEND_ORIGIN || '');
+  if (explicit) return explicit;
+  const reqOrigin = normalizeOrigin(req.get('origin') || '');
+  if (reqOrigin && allowedOrigins.has(reqOrigin)) return reqOrigin;
+  if (configuredAppOrigins.length > 0) return configuredAppOrigins[0];
+  if (process.env.NODE_ENV === 'production') return PRODUCTION_FRONTEND_ORIGIN;
+  return `${req.protocol}://${req.get('host')}`;
+}
 
 check(uri, 'Set MONGODB_URI in .env');
 check(jwtSecret.length >= 32, 'Set JWT_SECRET to at least 32 random characters');
@@ -200,7 +234,9 @@ function clearAuthCookie(res: Response, crossSite: boolean) {
   });
 }
 
-function safeUser(u: User): Omit<User, 'passwordHash' | 'tokenVersion' | 'failedLogins' | 'lockedUntil'> {
+function safeUser(
+  u: User,
+): Omit<User, 'passwordHash' | 'tokenVersion' | 'failedLogins' | 'lockedUntil'> {
   const { passwordHash: _, tokenVersion: __, failedLogins: ___, lockedUntil: ____, ...safe } = u;
   return safe;
 }
@@ -278,15 +314,9 @@ app.use((req, res, next) => {
   if (origin && allowedOrigins.has(origin)) {
     res.set('Access-Control-Allow-Origin', origin);
     res.set('Access-Control-Allow-Credentials', 'true');
-    res.set(
-      'Access-Control-Allow-Headers',
-      'Content-Type, Authorization',
-    );
-    res.set('Access-Control-Expose-Headers', 'X-Auth-Token');
-    res.set(
-      'Access-Control-Allow-Methods',
-      'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    );
+    res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.set('Access-Control-Expose-Headers', 'X-Auth-Token, Content-Disposition');
+    res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   }
 
   if (req.method === 'OPTIONS') {
@@ -312,7 +342,15 @@ app.use('/api', (req, res, next) => {
   const started = performance.now();
   res.on('finish', () => {
     const duration = Math.round(performance.now() - started);
-    if (duration > 500) console.warn(JSON.stringify({ route: req.route?.path || req.path, method: req.method, status: res.statusCode, durationMs: duration }));
+    if (duration > 500)
+      console.warn(
+        JSON.stringify({
+          route: req.route?.path || req.path,
+          method: req.method,
+          status: res.statusCode,
+          durationMs: duration,
+        }),
+      );
   });
   next();
 });
@@ -437,18 +475,53 @@ app.get('/api/gate/:token', gateLimiter, async (req, res) => {
   res.json(result);
 });
 
-// Invoice PDF download (signed link or authenticated owner/Ops/Admin)
+// ─── Public, signed, expiring invoice JSON & PDF endpoints ───
+async function resolvePublicInvoice(token: string) {
+  const verified = verifyPublicInvoiceToken(token);
+  if (!verified) throw new HttpError(404, 'Invoice link is invalid or unavailable.');
+  if (verified.expired) throw new HttpError(410, 'This invoice link has expired.');
+  const s = await state();
+  const o = s.orders.find((x) => x.id === verified.orderId);
+  if (!o?.invoice) throw new HttpError(404, 'Invoice link is invalid or unavailable.');
+  return { s, o, expiresAt: verified.expiresAt };
+}
+
+app.get('/api/public/invoices/:token', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const token = String(req.params.token || '');
+  const { s, o, expiresAt } = await resolvePublicInvoice(token);
+  res.json(buildPublicInvoicePayload(s, o, token, expiresAt));
+});
+
+app.get('/api/public/invoices/:token/pdf', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const token = String(req.params.token || '');
+  const { s, o } = await resolvePublicInvoice(token);
+  const buffer = await pdf(s, o);
+  const filename = `${o.invoice!.number.replace(/[^A-Za-z0-9._-]/g, '_')}.pdf`;
+  res.set('Content-Disposition', `attachment; filename="${filename}"`);
+  res.type('application/pdf').send(buffer);
+});
+
+// Private invoice PDF download (session-authenticated OR legacy 30-day query signature)
 app.get('/api/invoices/:id', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const s = await state();
   const o = s.orders.find((x) => x.id === req.params.id);
   check(o, 'Invoice not found');
-  const u = await resolveSessionUser(req);
-  check(
-    (u && (u.role !== 'Sales' || o.by === u.id)) ||
-      verifyLink(o.id, Number(req.query.expires), String(req.query.signature || '')),
-    'Access restricted',
+  const hasLegacySignature = verifyLink(
+    o.id,
+    Number(req.query.expires),
+    String(req.query.signature || ''),
   );
+  const u = await resolveSessionUser(req);
+  const sessionAllowed = Boolean(
+    u &&
+    (u.role === 'Admin' ||
+      (u.role === 'Sales' && o.by === u.id) ||
+      (u.role === 'Ops' && isOpsVisibleOrder(o))),
+  );
+  check(hasLegacySignature || sessionAllowed, 'Access restricted');
   const buffer = await pdf(s, o);
   res.type('application/pdf').send(buffer);
 });
@@ -464,23 +537,86 @@ app.use('/api', async (req, _res, next) => {
 const getAuthUser = (req: Request) => (req as Request & { authUser: User }).authUser;
 
 app.get('/api/state', async (req, res) => {
-  const s = await repo.read(getAuthUser(req).id);
-  const origin = `${req.protocol}://${req.get('host')}`;
-  for (const order of s.orders) {
-    if (order.invoice) order.invoice.publicUrl = invoiceLink(order.id, origin);
-  }
-  res.json(s);
+  const raw = await repo.read(getAuthUser(req).id);
+  const frontendOrigin = resolveFrontendOrigin(req);
+  const orders = raw.orders.map((order) => {
+    if (!order.invoice) return order;
+    const { token } = createPublicInvoiceToken(order.id);
+    return {
+      ...order,
+      invoice: {
+        ...order.invoice,
+        publicUrl: publicInvoiceUrl(token, frontendOrigin),
+        publicPdfPath: publicInvoicePdfPath(token),
+      },
+    };
+  });
+  res.json({ ...raw, orders });
 });
 
 app.get('/api/farmers/lookup/:mobile', async (req, res) => {
+  const currentUser = getAuthUser(req);
+  check(currentUser.role !== 'Ops', 'Access restricted');
   const mobile = phone.parse(req.params.mobile);
   const f = await farmerByMobile(mobile);
-  const currentUser = getAuthUser(req);
   if (f && currentUser.role === 'Sales' && f.by !== currentUser.id) {
     res.json(null);
     return;
   }
   res.json(f ? { id: f.id, name: f.name, village: f.village } : null);
+});
+
+app.post('/api/invoices/export', async (req, res) => {
+  const currentUser = getAuthUser(req);
+  check(currentUser.role === 'Admin', 'Access restricted');
+
+  const body = z
+    .object({
+      ids: z.array(z.string().min(1)),
+      format: z.enum(['pdf', 'xlsx']),
+    })
+    .parse(req.body);
+
+  const uniqueIds: string[] = [];
+  const seen = new Set<string>();
+  for (const id of body.ids) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      uniqueIds.push(id);
+    }
+  }
+
+  if (uniqueIds.length > INVOICE_EXPORT_MAX_IDS) {
+    throw new HttpError(
+      400,
+      `Export is limited to ${INVOICE_EXPORT_MAX_IDS} invoices at a time. Narrow your date range or selection and try again.`,
+    );
+  }
+
+  const s = await state();
+  const orderMap = new Map<string, Order>(s.orders.map((o) => [o.id, o]));
+  const selectedOrders = uniqueIds
+    .map((id) => orderMap.get(id))
+    .filter((o): o is Order => Boolean(o?.invoice));
+
+  if (selectedOrders.length === 0) {
+    throw new HttpError(400, 'No issued invoices found for export.');
+  }
+
+  const stamp = todayIST();
+  res.set('Cache-Control', 'no-store');
+  if (body.format === 'pdf') {
+    const buffer = await bulkPdf(s, selectedOrders);
+    res.set('Content-Disposition', `attachment; filename="sales-invoices-${stamp}.pdf"`);
+    res.type('application/pdf').send(buffer);
+    return;
+  }
+
+  const buffer = await bulkXlsx(s, selectedOrders);
+  res.set('Content-Disposition', `attachment; filename="sales-invoices-${stamp}.xlsx"`);
+  res
+    .type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    .send(buffer);
 });
 
 app.post('/api/command', async (req, res) => {
@@ -494,21 +630,25 @@ app.post('/api/command', async (req, res) => {
     .parse(req.body) as Command;
 
   const currentUser = getAuthUser(req);
-  if (c.action.startsWith('user.') || c.action === 'settings.save') {
+  if (
+    c.action.startsWith('user.') ||
+    c.action === 'settings.save' ||
+    c.action === 'price.set' ||
+    c.action === 'order.record.open'
+  ) {
     check(currentUser.role === 'Admin', 'Access restricted');
+  }
+  if (c.action === 'farmer.create' || c.action === 'farmer.edit') {
+    check(currentUser.role !== 'Ops', 'Access restricted');
   }
   if (
     [
       'order.edit',
       'order.approve',
-      'order.reject',
       'order.pickup',
-      'order.token.rotate',
-      'order.token.revoke',
       'payment.create',
       'payment.edit',
       'payment.reverse',
-      'price.set',
     ].includes(c.action)
   ) {
     check(currentUser.role !== 'Sales', 'Access restricted');
@@ -543,22 +683,29 @@ app.post('/api/command', async (req, res) => {
   res.json(id);
 });
 
-app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-  const status =
-    error instanceof HttpError
-      ? error.status
-      : error.message === 'Session expired'
-        ? 401
-        : error.message === 'Access restricted'
-          ? 403
-          : 400;
-  res.status(status).json({
-    error:
-      error instanceof z.ZodError
-        ? error.issues.map((x) => x.message).join('; ')
-        : error.message,
-  });
-});
+app.use(
+  (
+    error: Error,
+    _req: express.Request,
+    res: express.Response,
+    _next: express.NextFunction,
+  ) => {
+    const status =
+      error instanceof HttpError
+        ? error.status
+        : error.message === 'Session expired'
+          ? 401
+          : error.message === 'Access restricted'
+            ? 403
+            : 400;
+    res.status(status).json({
+      error:
+        error instanceof z.ZodError
+          ? error.issues.map((x) => x.message).join('; ')
+          : error.message,
+    });
+  },
+);
 
 const port = Number(process.env.PORT || 4000);
 app.listen(port, '0.0.0.0', () => {

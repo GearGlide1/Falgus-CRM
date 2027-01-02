@@ -36,17 +36,17 @@ interface NavItem {
 export function buildNavItems(user: User): NavItem[] {
   const items: NavItem[] = [
     { path: 'home', label: 'Home', icon: LayoutDashboard, group: 'primary' },
-    { path: 'farmers', label: 'Farmers', icon: Users, group: 'primary' },
   ];
+  if (user.role !== 'Ops') {
+    items.push({ path: 'farmers', label: 'Farmers', icon: Users, group: 'primary' });
+  }
   if (user.role !== 'Sales') {
-    items.push(
-      { path: 'gate', label: 'Gate', icon: ScanLine, group: 'primary' },
-      { path: 'payments', label: 'Payments', icon: Wallet, group: 'primary' },
-      { path: 'price', label: 'Price', icon: Tag, group: 'primary' },
-    );
+    items.push({ path: 'gate', label: 'Gate', icon: ScanLine, group: 'primary' });
   }
   if (user.role === 'Admin') {
     items.push(
+      { path: 'payments', label: 'Payments', icon: Wallet, group: 'primary' },
+      { path: 'price', label: 'Price', icon: Tag, group: 'primary' },
       { path: 'reports', label: 'Reports', icon: BarChart3, group: 'admin' },
       { path: 'team', label: 'Team', icon: UserCog, group: 'admin' },
       { path: 'settings', label: 'Settings', icon: Settings, group: 'admin' },
@@ -89,7 +89,14 @@ export function Shell({
   });
   const [moreOpen, setMoreOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [prevPathname, setPrevPathname] = useState(location.pathname);
   const accountRef = useRef<HTMLDivElement>(null);
+
+  if (prevPathname !== location.pathname) {
+    setPrevPathname(location.pathname);
+    if (moreOpen) setMoreOpen(false);
+    if (accountOpen) setAccountOpen(false);
+  }
 
   useEffect(() => {
     localStorage.setItem('sidebar-expanded', expanded ? '1' : '0');
@@ -121,11 +128,6 @@ export function Shell({
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  useEffect(() => {
-    setMoreOpen(false);
-    setAccountOpen(false);
-  }, [location.pathname]);
-
   const navItems = buildNavItems(user);
   const primaryItems = navItems.filter((i) => i.group === 'primary');
   const adminItems = navItems.filter((i) => i.group === 'admin');
@@ -139,15 +141,21 @@ export function Shell({
           { path: 'new', label: 'New', icon: Plus },
           { path: 'profile', label: 'Profile', icon: UserIcon },
         ]
-      : [
-          { path: 'home', label: 'Home', icon: LayoutDashboard },
-          { path: 'gate', label: 'Gate', icon: ScanLine },
-          { path: 'payments', label: 'Payments', icon: Wallet },
-          { path: 'farmers', label: 'Farmers', icon: Users },
-        ];
+      : user.role === 'Ops'
+        ? [
+            { path: 'home', label: 'Home', icon: LayoutDashboard },
+            { path: 'gate', label: 'Gate', icon: ScanLine },
+            { path: 'profile', label: 'Profile', icon: UserIcon },
+          ]
+        : [
+            { path: 'home', label: 'Home', icon: LayoutDashboard },
+            { path: 'gate', label: 'Gate', icon: ScanLine },
+            { path: 'payments', label: 'Payments', icon: Wallet },
+            { path: 'farmers', label: 'Farmers', icon: Users },
+          ];
 
   const mobileTabPaths = new Set(mobileTabs.map((tab) => tab.path));
-  const moreActive = moreOpen || (user.role !== 'Sales' && !mobileTabPaths.has(page));
+  const moreActive = moreOpen || (user.role === 'Admin' && !mobileTabPaths.has(page));
 
   return (
     <div className={`app ${expanded ? 'expanded' : ''}`}>
@@ -318,7 +326,7 @@ export function Shell({
                 <span>{t(tab.label)}</span>
               </Link>
             ))}
-            {user.role !== 'Sales' && (
+            {user.role === 'Admin' && (
               <button
                 type="button"
                 className={moreActive ? 'active' : ''}

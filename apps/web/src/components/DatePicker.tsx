@@ -107,13 +107,6 @@ export function DatePicker({
 
   useEffect(() => {
     if (!open) return;
-    const p = parseYMD(value) || parseYMD(today)!;
-    setViewYear(p.year);
-    setViewMonth(p.month);
-  }, [open, value, today]);
-
-  useEffect(() => {
-    if (!open) return;
 
     function updatePosition() {
       const vw = window.innerWidth;
@@ -338,7 +331,16 @@ export function DatePicker({
         aria-expanded={open}
         aria-label={ariaLabel || t('Open calendar')}
         className={`cal-trigger ${!value ? 'cal-trigger-empty' : ''}`}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => {
+          setOpen((prev) => {
+            if (!prev) {
+              const p = parseYMD(value) || parseYMD(today)!;
+              setViewYear(p.year);
+              setViewMonth(p.month);
+            }
+            return !prev;
+          });
+        }}
       >
         <span className="cal-trigger-text tabular">{displayLabel}</span>
         <Calendar size={18} strokeWidth={1.75} className="cal-trigger-icon" aria-hidden="true" />

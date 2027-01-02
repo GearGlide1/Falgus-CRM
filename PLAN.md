@@ -1,5 +1,36 @@
 # Falgus CRM — implementation and next-session handoff
 
+## Eight-change implementation pass — 2 January 2027
+
+All eight requested changes are implemented on top of the verified repair pass
+below, preserving the existing layout, colors, typography, cards, spacing,
+responsive behavior, invoice design, and health endpoints.
+
+| Change | Status | Key files |
+| --- | --- | --- |
+| 1. Public, signed, 20-day expiring invoice links (`/i/:token`) | Complete | `packages/shared/src/index.ts`, `apps/api/src/invoices.ts`, `apps/api/src/server.ts`, `apps/web/src/components/InvoiceDocument.tsx`, `apps/web/src/pages/PublicInvoicePage.tsx`, `apps/web/src/live.ts`, `apps/web/src/App.tsx` |
+| 2. Admin-only price settings | Complete | `packages/shared/src/index.ts`, `apps/api/src/server.ts`, `apps/web/src/components/Shell.tsx`, `apps/web/src/App.tsx` |
+| 3. Archive closed orders for Ops (`Requested`/`Approved` only) | Complete | `packages/shared/src/index.ts`, `apps/api/src/server.ts`, `apps/web/src/App.tsx`, `apps/web/src/pages/OrderDetail.tsx` |
+| 4. Admin Sales Invoices module (`/home/invoices`) + bulk PDF/Excel export | Complete | `packages/shared/src/index.ts`, `apps/api/src/invoices.ts`, `apps/api/src/server.ts`, `apps/web/src/pages/SalesInvoices.tsx`, `apps/web/src/App.tsx`, `apps/web/src/i18n.ts` |
+| 5. Remove Farmers and Payments pages from Ops | Complete | `packages/shared/src/index.ts`, `apps/api/src/server.ts`, `apps/web/src/components/Shell.tsx`, `apps/web/src/App.tsx` |
+| 6. Remove Revoke / Replace Gate Pass controls and commands | Complete | `packages/shared/src/index.ts`, `apps/api/src/server.ts`, `apps/web/src/pages/OrderDetail.tsx`, `apps/web/src/i18n.ts` |
+| 7. Merge Cancelled into Rejected + idempotent migration | Complete | `packages/shared/src/index.ts`, `apps/api/src/migrations/cancelled-to-rejected.ts`, `apps/api/src/invoices.ts`, `apps/web/src/pages/OrderDetail.tsx`, `apps/web/src/Reports.tsx`, `apps/web/src/components/ui.tsx`, `apps/web/src/utils/activity.ts`, `package.json` |
+| 8. Close picked-up orders operationally + Admin `Open Record` | Complete | `packages/shared/src/index.ts`, `apps/api/src/server.ts`, `apps/web/src/pages/OrderDetail.tsx`, `apps/web/src/utils/activity.ts`, `apps/web/src/i18n.ts` |
+
+- **Backwards compatibility:** Legacy query-signed 30-day links (`GET /api/invoices/:id?expires=...&signature=...`) continue to verify and serve PDFs until expiry. Pre-migration `Cancelled` records are handled via `isRejectedStatus()` so they keep zero collectible due, show `Do not load — rejected` at the gate, stay in Admin `Archived` filters, and retain receipts/payment history during rollout.
+- **Verification results (2 January 2027):**
+  - `npm run typecheck`: passed (root `tsconfig.json` and `apps/web` `tsc -b`).
+  - `npm run lint -w apps/web`: **0 errors** (fixed 8 React/Hooks warnings; 6 Fast Refresh helper-export warnings remain).
+  - `npm test`: **100 passed** across 4 files (`tests/live-client.test.ts` 7, `tests/audit-regressions.test.ts` 56, `tests/health.test.ts` 4, `tests/audit-api.test.ts` 33 against a temporary MongoDB 8.0.17 replica set with real Playwright PDF rendering, real `exceljs` workbook inspection, and real migration dry-run/apply/re-run verification).
+  - Production build with `VITE_API_URL=https://falgus-crm.onrender.com`: succeeded in 708ms (existing large-bundle warning remains).
+  - `npm run test:e2e`: **17 passed** (31.4s) using isolated intercepted fixtures on port 5174; does not connect to production.
+  - `git diff --check`: passed (no whitespace errors).
+- **Cleanup completed (2 January 2027):**
+  - Removed orphaned `apps/api/src/services.ts`, byte-for-byte duplicate `docs/design/Falgus CRM – Design and Build Specification.md` (updated image link in `docs/SPEC.md`), stale `docs/audit-fixes.md`, empty `apps/web/src/assets/`, and leftover `test-results/`.
+  - Uninstalled 56 unused packages (`argon2`, `connect-mongo`, `express-session`, `@types/express-session`, `@aws-sdk/client-s3`, `nodemailer`, `@types/nodemailer` from root; `dexie`, `react-i18next`, `sonner` from `apps/web`).
+  - Updated `.env.example`, `docs/SPEC.md`, `README.md`, and `PLAN.md`.
+- **Not run / out of scope:** No deployment, git push, or production database migration was performed. Physical Android/iPhone camera QA remains external.
+
 ## Verified repair pass — 2 January 2027
 
 This section records the current repair pass; older completion and failure notes

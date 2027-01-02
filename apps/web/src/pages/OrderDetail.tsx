@@ -1,5 +1,5 @@
 import { Form } from '../components/Form';
-import { humanizeError } from '../../../../packages/shared/src/index';
+import { humanizeError, isRejectedStatus } from '../../../../packages/shared/src/index';
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
@@ -12,6 +12,8 @@ import {
   Share2,
   Pencil,
   RotateCcw,
+  Lock,
+  FolderOpen,
 } from 'lucide-react';
 import {
   money,
@@ -72,22 +74,21 @@ export function OrderDetailPage({
 }) {
   const [pickupOpen, setPickupOpen] = useState(false);
   const [vehicleOpen, setVehicleOpen] = useState(false);
-  const [cancelOpen, setCancelOpen] = useState(false);
   const [rejectOpen, setRejectOpen] = useState(false);
   const [editPayment, setEditPayment] = useState<Payment | null>(null);
   const [reversePayment, setReversePayment] = useState<Payment | null>(null);
   const [loadedKg, setLoadedKg] = useState(String(o.kg));
   const [copied, setCopied] = useState(false);
 
-  // Approved values form state (opened by default for every order)
+  // Approved values form state (locked once Picked up or Rejected, including for Admin)
   const [approvedKg, setApprovedKg] = useState(String(o.kg));
   const [approvedDate, setApprovedDate] = useState(o.date);
   const [approvedRemarks, setApprovedRemarks] = useState(o.remarks);
 
-  const canEditApproved =
-    user.role !== 'Sales' &&
-    (['Requested', 'Approved'].includes(o.status) ||
-      (o.status === 'Picked up' && user.role === 'Admin'));
+  const isPickedUp = o.status === 'Picked up';
+  const isClosedAdminRecord = isPickedUp && user.role === 'Admin' && !o.recordOpen;
+  const canEditApproved = user.role !== 'Sales' && ['Requested', 'Approved'].includes(o.status);
+  const canEditVehicle = ['Requested', 'Approved'].includes(o.status);
   const isDirtyApproved =
     canEditApproved &&
     (approvedDate !== o.date || Number(approvedKg) !== o.kg || approvedRemarks !== o.remarks);
@@ -103,6 +104,12 @@ export function OrderDetailPage({
   const dateChanged = o.requestedDate !== o.date;
   const canShareWhatsapp = ['Approved', 'Picked up'].includes(o.status);
   const activityDates = new Set(s.orders.map((x) => x.date));
+  const canManagePayments =
+    user.role === 'Admin' || (user.role === 'Ops' && ['Requested', 'Approved'].includes(o.status));
+  const canReject =
+    o.status === 'Requested' || (o.status === 'Approved' && user.role !== 'Sales');
+  const rejected = isRejectedStatus(o.status);
+  const rejectedActorId = o.rejectedBy || o.cancelledBy;
 
   async function handleApprovedValuesSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -130,7 +137,10 @@ export function OrderDetailPage({
     setBusy(true);
     setError('');
     try {
-      await run({ action: 'order.reject', id: o.id, data: { reason } });
+      await run(
+        { action: 'order.reject', id: o.id, data: { reason } },
+        user.role === 'Ops' ? '/home' : undefined,
+      );
       setRejectOpen(false);
     } catch (err) {
       setError(humanizeError(err));
@@ -145,17 +155,32 @@ export function OrderDetailPage({
     setBusy(true);
     setError('');
     try {
-      await run({
-        action: 'order.pickup',
-        id: o.id,
-        data: {
-          loadedKg: Number(d.loadedKg),
-          reason: String(d.reason || ''),
-          varianceReason: String(d.varianceReason || ''),
-          varianceOverride: d.varianceOverride === 'on',
+      await run(
+        {
+          action: 'order.pickup',
+          id: o.id,
+          data: {
+            loadedKg: Number(d.loadedKg),
+            reason: String(d.reason || ''),
+            varianceReason: String(d.varianceReason || ''),
+            varianceOverride: d.varianceOverride === 'on',
+          },
         },
-      });
+        user.role === 'Ops' ? '/home' : undefined,
+      );
       setPickupOpen(false);
+    } catch (err) {
+      setError(humanizeError(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleOpenRecord() {
+    setBusy(true);
+    setError('');
+    try {
+      await run({ action: 'order.record.open', id: o.id, data: {} });
     } catch (err) {
       setError(humanizeError(err));
     } finally {
@@ -171,21 +196,6 @@ export function OrderDetailPage({
     try {
       await run({ action: 'order.vehicle', id: o.id, data: d });
       setVehicleOpen(false);
-    } catch (err) {
-      setError(humanizeError(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleCancelSubmit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    const reason = String(new FormData(e.currentTarget).get('reason') || '');
-    setBusy(true);
-    setError('');
-    try {
-      await run({ action: 'order.cancel', id: o.id, data: { reason } });
-      setCancelOpen(false);
     } catch (err) {
       setError(humanizeError(err));
     } finally {
@@ -225,9 +235,6 @@ export function OrderDetailPage({
     }
   }
 
-  const canCancel =
-    o.status === 'Requested' || (o.status === 'Approved' && user.role !== 'Sales');
-
   return (
     <>
       <PageHeader
@@ -244,7 +251,6 @@ export function OrderDetailPage({
       {error &&
         !pickupOpen &&
         !vehicleOpen &&
-        !cancelOpen &&
         !rejectOpen &&
         !editPayment &&
         !reversePayment && (
@@ -252,6 +258,34 @@ export function OrderDetailPage({
             {error}
           </Banner>
         )}
+
+      {isPickedUp && user.role === 'Admin' && (
+        <Card>
+          <div className="closed-record-bar">
+            <div className="closed-record-copy">
+              <div className="closed-record-heading">
+                {o.recordOpen ? <FolderOpen size={18} strokeWidth={1.75} /> : <Lock size={18} strokeWidth={1.75} />}
+                <strong>{o.recordOpen ? t('Historical record opened (read-only)') : t('Closed record')}</strong>
+              </div>
+              <p>
+                {o.recordOpen
+                  ? `${t('Operational editing remains locked. Payment settlement and corrections are still available.')}${
+                      o.recordOpenedAt
+                        ? ` · ${s.users.find((u) => u.id === o.recordOpenedBy)?.name || t('Admin')} · ${formatIST(o.recordOpenedAt)}`
+                        : ''
+                    }`
+                  : t('This order has been picked up and is closed for operational editing. Open the record to inspect historical details in read-only mode.')}
+              </p>
+            </div>
+            {!o.recordOpen && (
+              <button type="button" onClick={() => void handleOpenRecord()} disabled={busy}>
+                <FolderOpen size={16} />
+                {busy ? t('Loading') : t('Open Record')}
+              </button>
+            )}
+          </div>
+        </Card>
+      )}
 
       <div className="detail-grid">
         {/* Left summary column */}
@@ -301,8 +335,8 @@ export function OrderDetailPage({
                 >
                   <span>{t('Balance due')}</span>
                   <span className="money-due tabular">
-                    {['Cancelled', 'Rejected'].includes(o.status)
-                      ? t('Cancelled — nothing due')
+                    {rejected
+                      ? t('Rejected — nothing due')
                       : o.status === 'Requested'
                         ? t('Estimate — awaiting approval')
                         : money(remaining)}
@@ -311,32 +345,6 @@ export function OrderDetailPage({
               </div>
 
               <div className="action-stack">
-                {user.role !== 'Sales' && o.status === 'Approved' && (
-                  <div className="action-row">
-                    {(['order.token.rotate', 'order.token.revoke'] as const).map((action) => (
-                      <button
-                        key={action}
-                        type="button"
-                        disabled={busy || (action === 'order.token.revoke' && !o.token)}
-                        onClick={async () => {
-                          if (!window.confirm(t('This will invalidate the current gate pass. Continue?')))
-                            return;
-                          setBusy(true);
-                          try {
-                            await run({ action, id: o.id, data: {} });
-                          } catch (e) {
-                            setError(humanizeError(e));
-                          } finally {
-                            setBusy(false);
-                          }
-                        }}
-                      >
-                        {t(action === 'order.token.rotate' ? 'Replace gate pass' : 'Revoke gate pass')}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
                 {user.role !== 'Sales' && o.status === 'Requested' && (
                   <button
                     type="submit"
@@ -350,7 +358,7 @@ export function OrderDetailPage({
                   </button>
                 )}
 
-                {user.role !== 'Sales' &&
+                {canManagePayments &&
                   remaining > 0 &&
                   ['Approved', 'Picked up'].includes(o.status) && (
                     <Link className="btn primary" to={`/pay/${o.id}`}>
@@ -389,16 +397,16 @@ export function OrderDetailPage({
                   </a>
                 )}
 
-                {canCancel && (
+                {canReject && (
                   <div className="detail-danger-zone">
                     <button
                       type="button"
                       className="btn-danger"
                       style={{ width: '100%' }}
-                      onClick={() => setCancelOpen(true)}
+                      onClick={() => setRejectOpen(true)}
                     >
                       <X size={16} />
-                      {t('Cancel order')}
+                      {t('Reject order')}
                     </button>
                   </div>
                 )}
@@ -409,195 +417,211 @@ export function OrderDetailPage({
 
         {/* Right details column */}
         <div className="detail-col">
-          {/* Approved values form — opened by default for every order */}
-          <Card>
-            <Form id="approved-values-form" onSubmit={handleApprovedValuesSubmit} className="form-stack">
-              <h2>{t('Approved values')}</h2>
-              <div className="form-grid">
-                <div className="field">
-                  <label htmlFor="ord-approved-kg">{t('Approved quantity (kg)')}</label>
-                  <input
-                    id="ord-approved-kg"
-                    name="kg"
-                    type="number"
-                    inputMode="decimal"
-                    step="1"
-                    min={s.settings.minKg}
-                    max={s.settings.maxKg}
-                    value={approvedKg}
-                    onChange={(e) => setApprovedKg(e.target.value)}
-                    disabled={!canEditApproved}
-                    required
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="ord-approved-date">{t('Pickup date')}</label>
-                  <DatePicker
-                    id="ord-approved-date"
-                    name="date"
-                    value={approvedDate}
-                    onChange={setApprovedDate}
-                    activityDates={activityDates}
-                    disabled={!canEditApproved}
-                    required
-                  />
-                </div>
-              </div>
-              <div className="field">
-                <label htmlFor="ord-approved-remarks">{t('Remarks')}</label>
-                <input
-                  id="ord-approved-remarks"
-                  name="remarks"
-                  value={approvedRemarks}
-                  onChange={(e) => setApprovedRemarks(e.target.value)}
-                  disabled={!canEditApproved}
-                />
-              </div>
-              {canEditApproved && (
-                <>
-                  <button type="submit" value="save" disabled={busy}>
-                    {busy ? t('Saving…') : t('Save details')}
-                  </button>
-                  <small>
-                    {t('Whole kilograms within settings limits')}: {s.settings.minKg}–{s.settings.maxKg} kg
-                  </small>
-                </>
-              )}
-              {user.role !== 'Sales' && o.status === 'Requested' && (
-                <div className="review-actions">
-                  <div className="review-actions-main" style={{ marginLeft: 'auto' }}>
-                    <button
-                      type="button"
-                      className="btn-danger"
-                      disabled={busy}
-                      onClick={() => setRejectOpen(true)}
-                    >
-                      <X size={16} />
-                      {t('Reject order')}
-                    </button>
-                    <button
-                      type="submit"
-                      value="approve"
-                      className="primary"
-                      disabled={busy}
-                    >
-                      <Check size={16} />
-                      {busy ? t('Saving…') : t('Approve order')}
-                    </button>
+          {!isClosedAdminRecord && (
+            <>
+              {/* Approved values form — editable only on Requested/Approved by Ops/Admin */}
+              <Card>
+                <Form
+                  id="approved-values-form"
+                  onSubmit={handleApprovedValuesSubmit}
+                  className="form-stack"
+                >
+                  <h2>{t('Approved values')}</h2>
+                  <div className="form-grid">
+                    <div className="field">
+                      <label htmlFor="ord-approved-kg">{t('Approved quantity (kg)')}</label>
+                      <input
+                        id="ord-approved-kg"
+                        name="kg"
+                        type="number"
+                        inputMode="decimal"
+                        step="1"
+                        min={s.settings.minKg}
+                        max={s.settings.maxKg}
+                        value={approvedKg}
+                        onChange={(e) => setApprovedKg(e.target.value)}
+                        disabled={!canEditApproved}
+                        required
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="ord-approved-date">{t('Pickup date')}</label>
+                      <DatePicker
+                        id="ord-approved-date"
+                        name="date"
+                        value={approvedDate}
+                        onChange={setApprovedDate}
+                        activityDates={activityDates}
+                        disabled={!canEditApproved}
+                        required
+                      />
+                    </div>
                   </div>
-                </div>
-              )}
-            </Form>
-          </Card>
+                  <div className="field">
+                    <label htmlFor="ord-approved-remarks">{t('Remarks')}</label>
+                    <input
+                      id="ord-approved-remarks"
+                      name="remarks"
+                      value={approvedRemarks}
+                      onChange={(e) => setApprovedRemarks(e.target.value)}
+                      disabled={!canEditApproved}
+                    />
+                  </div>
+                  {canEditApproved && (
+                    <>
+                      <button type="submit" value="save" disabled={busy}>
+                        {busy ? t('Saving…') : t('Save details')}
+                      </button>
+                      <small>
+                        {t('Whole kilograms within settings limits')}: {s.settings.minKg}–{s.settings.maxKg} kg
+                      </small>
+                    </>
+                  )}
+                  {user.role !== 'Sales' && o.status === 'Requested' && (
+                    <div className="review-actions">
+                      <div className="review-actions-main" style={{ marginLeft: 'auto' }}>
+                        <button
+                          type="button"
+                          className="btn-danger"
+                          disabled={busy}
+                          onClick={() => setRejectOpen(true)}
+                        >
+                          <X size={16} />
+                          {t('Reject order')}
+                        </button>
+                        <button
+                          type="submit"
+                          value="approve"
+                          className="primary"
+                          disabled={busy}
+                        >
+                          <Check size={16} />
+                          {busy ? t('Saving…') : t('Approve order')}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </Form>
+              </Card>
 
-          <Card>
-            <div className="card-head">
-              <h2>{t('Order details')}</h2>
-            </div>
-            <div className="kv-grid">
-              <div className="kv-item">
-                <span className="kv-label">{t('Quantity')}</span>
-                <span className={`kv-val tabular ${qtyChanged ? 'kv-changed' : ''}`}>
-                  {o.kg.toLocaleString('en-IN')} kg
-                </span>
-              </div>
-              <div className="kv-item">
-                <span className="kv-label">{t('Pickup date')}</span>
-                <span className={`kv-val ${dateChanged ? 'kv-changed' : ''}`}>
-                  {formatDateShort(o.date)}
-                </span>
-              </div>
-              <div className="kv-item">
-                <span className="kv-label">{t('Rate locked')}</span>
-                <span className="kv-val tabular">{money(o.rate)} / kg</span>
-              </div>
-              <div className="kv-item">
-                <span className="kv-label">GST</span>
-                <span className="kv-val">{o.gst}%</span>
-              </div>
-              <div className="kv-item">
-                <span className="kv-label">{t('Original request')}</span>
-                <span className="kv-val tabular">
-                  {o.requestedKg.toLocaleString('en-IN')} kg · {formatDateShort(o.requestedDate)}
-                </span>
-              </div>
-              {o.remarks && (
-                <div className="kv-item" style={{ gridColumn: '1 / -1' }}>
-                  <span className="kv-label">{t('Remarks')}</span>
-                  <span className="kv-val">{o.remarks}</span>
+              <Card>
+                <div className="card-head">
+                  <h2>{t('Order details')}</h2>
                 </div>
-              )}
-              {o.reason && (
-                <div className="kv-item" style={{ gridColumn: '1 / -1' }}>
-                  <span className="kv-label">{t('Reason')}</span>
-                  <span className="kv-val">{o.reason}</span>
+                <div className="kv-grid">
+                  <div className="kv-item">
+                    <span className="kv-label">{t('Quantity')}</span>
+                    <span className={`kv-val tabular ${qtyChanged ? 'kv-changed' : ''}`}>
+                      {o.kg.toLocaleString('en-IN')} kg
+                    </span>
+                  </div>
+                  <div className="kv-item">
+                    <span className="kv-label">{t('Pickup date')}</span>
+                    <span className={`kv-val ${dateChanged ? 'kv-changed' : ''}`}>
+                      {formatDateShort(o.date)}
+                    </span>
+                  </div>
+                  <div className="kv-item">
+                    <span className="kv-label">{t('Rate locked')}</span>
+                    <span className="kv-val tabular">{money(o.rate)} / kg</span>
+                  </div>
+                  <div className="kv-item">
+                    <span className="kv-label">GST</span>
+                    <span className="kv-val">{o.gst}%</span>
+                  </div>
+                  <div className="kv-item">
+                    <span className="kv-label">{t('Original request')}</span>
+                    <span className="kv-val tabular">
+                      {o.requestedKg.toLocaleString('en-IN')} kg · {formatDateShort(o.requestedDate)}
+                    </span>
+                  </div>
+                  {o.remarks && (
+                    <div className="kv-item" style={{ gridColumn: '1 / -1' }}>
+                      <span className="kv-label">{t('Remarks')}</span>
+                      <span className="kv-val">{o.remarks}</span>
+                    </div>
+                  )}
+                  {o.reason && (
+                    <div className="kv-item" style={{ gridColumn: '1 / -1' }}>
+                      <span className="kv-label">{t('Reason')}</span>
+                      <span className="kv-val">{o.reason}</span>
+                    </div>
+                  )}
+                  {rejected && rejectedActorId && (
+                    <div className="kv-item">
+                      <span className="kv-label">{t('Rejected by')}</span>
+                      <span className="kv-val">
+                        {s.users.find((u) => u.id === rejectedActorId)?.name || t('Unknown user')}
+                      </span>
+                    </div>
+                  )}
+                  {rejected && o.rejectedAt && (
+                    <div className="kv-item">
+                      <span className="kv-label">{t('Rejected at')}</span>
+                      <span className="kv-val">
+                        <RelativeTime iso={o.rejectedAt} showExact />
+                      </span>
+                    </div>
+                  )}
                 </div>
-              )}
-              {o.status === 'Cancelled' && o.cancelledBy && (
-                <div className="kv-item">
-                  <span className="kv-label">{t('Cancelled by')}</span>
-                  <span className="kv-val">
-                    {s.users.find((u) => u.id === o.cancelledBy)?.name || t('Unknown user')}
-                  </span>
-                </div>
-              )}
-            </div>
-          </Card>
+              </Card>
 
-          <Card>
-            <div className="card-head">
-              <h2>{t('Vehicle and driver')}</h2>
-              {['Requested', 'Approved'].includes(o.status) && (
-                <button type="button" className="btn-sm" onClick={() => setVehicleOpen(true)}>
-                  <Pencil size={14} />
-                  {t('Add vehicle details')}
-                </button>
-              )}
-            </div>
-            {o.vehicle || o.driver ? (
-              <div className="kv-grid">
-                <div className="kv-item">
-                  <span className="kv-label">{t('vehicle')}</span>
-                  <span className="kv-val">{o.vehicle || '—'}</span>
+              <Card>
+                <div className="card-head">
+                  <h2>{t('Vehicle and driver')}</h2>
+                  {canEditVehicle && (
+                    <button type="button" className="btn-sm" onClick={() => setVehicleOpen(true)}>
+                      <Pencil size={14} />
+                      {t('Add vehicle details')}
+                    </button>
+                  )}
                 </div>
-                <div className="kv-item">
-                  <span className="kv-label">{t('vehicleType')}</span>
-                  <span className="kv-val">{o.vehicleType || '—'}</span>
-                </div>
-                <div className="kv-item">
-                  <span className="kv-label">{t('driver')}</span>
-                  <span className="kv-val">{o.driver || '—'}</span>
-                </div>
-                <div className="kv-item">
-                  <span className="kv-label">{t('driverMobile')}</span>
-                  <span className="kv-val tabular">{o.driverMobile || '—'}</span>
-                </div>
-              </div>
-            ) : (
-              <p>{t('No vehicle assigned')}</p>
-            )}
-          </Card>
+                {o.vehicle || o.driver ? (
+                  <div className="kv-grid">
+                    <div className="kv-item">
+                      <span className="kv-label">{t('vehicle')}</span>
+                      <span className="kv-val">{o.vehicle || '—'}</span>
+                    </div>
+                    <div className="kv-item">
+                      <span className="kv-label">{t('vehicleType')}</span>
+                      <span className="kv-val">{o.vehicleType || '—'}</span>
+                    </div>
+                    <div className="kv-item">
+                      <span className="kv-label">{t('driver')}</span>
+                      <span className="kv-val">{o.driver || '—'}</span>
+                    </div>
+                    <div className="kv-item">
+                      <span className="kv-label">{t('driverMobile')}</span>
+                      <span className="kv-val tabular">{o.driverMobile || '—'}</span>
+                    </div>
+                  </div>
+                ) : (
+                  <p>{t('No vehicle assigned')}</p>
+                )}
+              </Card>
 
-          {(o.pickedAt || o.loadedKg) && (
-            <Card>
-              <div className="card-head">
-                <h2>{t('Pickup details')}</h2>
-              </div>
-              <div className="kv-grid">
-                <div className="kv-item">
-                  <span className="kv-label">{t('Loaded weight (kg)')}</span>
-                  <span className="kv-val tabular">
-                    {o.loadedKg ? `${o.loadedKg.toLocaleString('en-IN')} kg` : '—'}
-                  </span>
-                </div>
-                <div className="kv-item">
-                  <span className="kv-label">{t('Picked up')}</span>
-                  <span className="kv-val">
-                    <RelativeTime iso={o.pickedAt} showExact />
-                  </span>
-                </div>
-              </div>
-            </Card>
+              {(o.pickedAt || o.loadedKg) && (
+                <Card>
+                  <div className="card-head">
+                    <h2>{t('Pickup details')}</h2>
+                  </div>
+                  <div className="kv-grid">
+                    <div className="kv-item">
+                      <span className="kv-label">{t('Loaded weight (kg)')}</span>
+                      <span className="kv-val tabular">
+                        {o.loadedKg ? `${o.loadedKg.toLocaleString('en-IN')} kg` : '—'}
+                      </span>
+                    </div>
+                    <div className="kv-item">
+                      <span className="kv-label">{t('Picked up')}</span>
+                      <span className="kv-val">
+                        <RelativeTime iso={o.pickedAt} showExact />
+                      </span>
+                    </div>
+                  </div>
+                </Card>
+              )}
+            </>
           )}
 
           <Card>
@@ -622,7 +646,7 @@ export function OrderDetailPage({
                       </small>
                       {p.note && <p style={{ marginTop: 4 }}>{p.note}</p>}
                     </div>
-                    {user.role !== 'Sales' &&
+                    {canManagePayments &&
                       p.amount > 0 &&
                       !payments.some((r) => r.reverses === p.id) && (
                         <div style={{ display: 'flex', gap: 8 }}>
@@ -650,7 +674,7 @@ export function OrderDetailPage({
         </div>
       </div>
 
-      {/* Focused Pickup Sheet (no photo/screenshot upload) */}
+      {/* Focused Pickup Sheet */}
       <Sheet open={pickupOpen} title={t('Mark picked up')} onClose={() => setPickupOpen(false)}>
         <Form onSubmit={handlePickupSubmit} className="form-stack">
           <div className="field">
@@ -673,7 +697,8 @@ export function OrderDetailPage({
           {variance && (
             <Banner tone="warn">
               {t('Loaded weight differs from approved quantity')}: {Number(loadedKg) - o.kg} kg (
-              {(((Number(loadedKg) - o.kg) / o.kg) * 100).toFixed(1)}%). {t('Admin override required.')}
+              {(((Number(loadedKg) - o.kg) / o.kg) * 100).toFixed(1)}%).{' '}
+              {t('Admin override required.')}
             </Banner>
           )}
           {variance && (
@@ -702,10 +727,15 @@ export function OrderDetailPage({
         </Form>
       </Sheet>
 
-      {/* Reject Order Sheet */}
+      {/* Unified Reject Order Sheet */}
       <Sheet open={rejectOpen} title={t('Reject order')} onClose={() => setRejectOpen(false)}>
         <Form onSubmit={handleRejectSubmit} className="form-stack">
           {error && <Banner tone="error">{error}</Banner>}
+          {o.received > 0 && (
+            <Banner tone="warn">
+              {t('Money has been received. Rejecting does not issue a refund.')}
+            </Banner>
+          )}
           <div className="field">
             <label htmlFor="reject-reason">{t('Rejection reason')}</label>
             <input id="reject-reason" name="reason" required />
@@ -734,25 +764,6 @@ export function OrderDetailPage({
           ))}
           <button type="submit" className="primary" disabled={busy}>
             {busy ? t('Saving…') : t('Save')}
-          </button>
-        </Form>
-      </Sheet>
-
-      {/* Cancel Order Sheet */}
-      <Sheet open={cancelOpen} title={t('Cancel order')} onClose={() => setCancelOpen(false)}>
-        <Form onSubmit={handleCancelSubmit} className="form-stack">
-          {error && <Banner tone="error">{error}</Banner>}
-          {o.received > 0 && (
-            <Banner tone="warn">
-              {t('Money has been received. Cancelling does not issue a refund.')}
-            </Banner>
-          )}
-          <div className="field">
-            <label htmlFor="cancel-reason">{t('Cancellation reason')}</label>
-            <input id="cancel-reason" name="reason" required />
-          </div>
-          <button type="submit" className="btn-danger" disabled={busy}>
-            {busy ? t('Saving…') : t('Confirm cancellation')}
           </button>
         </Form>
       </Sheet>
@@ -814,11 +825,13 @@ export function OrderDetailPage({
 
 export function ReviewOrderPage({
   o,
+  user,
   run,
   activityDates,
   settings,
 }: {
   o: Order;
+  user: User;
   run: (c: Command, destination?: string) => Promise<string | undefined>;
   activityDates?: Set<string>;
   settings: Settings;
@@ -859,7 +872,10 @@ export function ReviewOrderPage({
     setBusy(true);
     setError('');
     try {
-      await run({ action: 'order.reject', id: o.id, data: { reason } }, '/order/:id');
+      await run(
+        { action: 'order.reject', id: o.id, data: { reason } },
+        user.role === 'Ops' ? '/home' : '/order/:id',
+      );
       setRejectOpen(false);
     } catch (err) {
       setError(humanizeError(err));
@@ -984,6 +1000,11 @@ export function ReviewOrderPage({
       <Sheet open={rejectOpen} title={t('Reject order')} onClose={() => setRejectOpen(false)}>
         <Form onSubmit={handleReject} className="form-stack">
           {error && <Banner tone="error">{error}</Banner>}
+          {o.received > 0 && (
+            <Banner tone="warn">
+              {t('Money has been received. Rejecting does not issue a refund.')}
+            </Banner>
+          )}
           <div className="field">
             <label htmlFor="reject-reason">{t('Rejection reason')}</label>
             <input id="reject-reason" name="reason" required />
